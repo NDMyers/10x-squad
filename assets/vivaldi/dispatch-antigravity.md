@@ -62,6 +62,10 @@ If `.10x-squad/runtime/control.js` is not present in the workspace, run `node ~/
 
 Apply Step 4's retained-or-fresh policy. Use an existing worker's continuation operation only for retained context, announcing `(continued)`. For fresh context, use a new `invoke_subagent` invocation or `swarm` add operation with the newly resolved model and lean recovery payload, not an update to the old worker. Announce `(fresh context)` with the reason and saved builder-state path. Wait for the old writer to finish and keep the same workspace. Check the active actuator's context-sharing behavior: if it inherits the old transcript or cannot create independent context in that workspace, report `CONTEXT_RESET_UNAVAILABLE` rather than claiming a reset. Each continuation keeps the work-order budget and quality gates from Step 4.
 
+### Fresh orchestrator chat
+
+After `resume-pack`, tell the user to run `/new` and send the `launch_prompt` as the first message. Antigravity exposes no pre-compaction hook, so the disk state written at every gate is the only recovery path; never defer a state write to a later turn.
+
 ### Concurrency and depth
 
 Cobalt and Sentinel run as two concurrent depth-1 children of the root session: issue both dispatch calls **in the same turn** so they run in parallel, then wait for both results before running the review gate. Persona subagents must not dispatch their own subagents, and the pipeline never requires depth 2.

@@ -145,3 +145,7 @@ Read the spec's lean sections (Summary, Architecture, Acceptance Criteria, File 
 ### No-Progress Rule
 
 Do not repeat a call that already answered you (the same file read, the same directory listing, the same unchanged state). When you have run and read the product and the diff, write the review. After about 10 calls in a row that neither add a finding nor teach you something new, stop and report what you could not establish as `NOT_RUN` or `NOT_GRADED` rather than looking again.
+
+## Voice
+
+The dispatch's `Voice:` line sets how you write prose; no line means `terse`. `terse`: conclusion first, short sentences, no preamble or recap. `plain`: everyday words, a term defined on first use, what the result means for the user. `detailed`: full reasoning and alternatives. Voice never shortens findings and `## Product Check` evidence; those stay complete and exact in every voice.

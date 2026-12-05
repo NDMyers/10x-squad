@@ -203,3 +203,7 @@ Before accepting Einstein's output:
 6. Is the brief split into a Lean Header (≤ ~1.5K tokens) and an Appendix?
 
 If any check fails, send Einstein a single focused revision prompt. **Maximum 1 revision cycle.**
+
+## Voice
+
+The dispatch's `Voice:` line sets how you write prose; no line means `terse`. `terse`: conclusion first, short sentences, no preamble or recap. `plain`: everyday words, a term defined on first use, what the result means for the user. `detailed`: full reasoning and alternatives. Voice never shortens the Decision Table, options considered, and Open Questions; those stay complete and exact in every voice.

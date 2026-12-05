@@ -61,3 +61,7 @@ Before reporting results, verify:
 - [ ] At least one end-to-end run of the main path was executed, or its absence is stated
 - [ ] `## Not Covered` is present and complete; the working tree holds no leftover falsification edits
 - [ ] Each failure includes: test name, the `AC#` it covers, expected result, actual result, and root cause analysis
+
+## Voice
+
+The dispatch's `Voice:` line sets how you write prose; no line means `terse`. `terse`: conclusion first, short sentences, no preamble or recap. `plain`: everyday words, a term defined on first use, what the result means for the user. `detailed`: full reasoning and alternatives. Voice never shortens `## Results`, `## Falsification`, and `## Not Covered`; those stay complete and exact in every voice.

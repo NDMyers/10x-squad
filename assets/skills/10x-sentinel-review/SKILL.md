@@ -106,3 +106,7 @@ Read Peter's spec lean sections (Summary, Architecture, Sensitive Surface, File 
 - **SPEC_DISPUTE**: The spec mandates an insecure/unsafe behavior. Routes to Peter.
 
 Cobalt and Sentinel verdicts are combined by Vivaldi: the change proceeds only when **both** reviewers reach APPROVE (or APPROVE with MINOR-only findings).
+
+## Voice
+
+The dispatch's `Voice:` line sets how you write prose; no line means `terse`. `terse`: conclusion first, short sentences, no preamble or recap. `plain`: everyday words, a term defined on first use, what the result means for the user. `detailed`: full reasoning and alternatives. Voice never shortens findings and their proof; those stay complete and exact in every voice.

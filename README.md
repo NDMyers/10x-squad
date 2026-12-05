@@ -270,6 +270,9 @@ node .10x-squad/runtime/control.js validate-project --project <project-directory
 node .10x-squad/runtime/control.js transition-project --project <project-directory> --state <next-state.json> --expected-updated-at <current-timestamp>
 node .10x-squad/runtime/control.js generate-registry --projects-root <projects-directory> --output <PROJECTS.md>
 node .10x-squad/runtime/control.js record-cost --project <project-directory> [--since <ISO time>] [--session-id <id> | --events <events.jsonl>] [--overwrite true]
+node .10x-squad/runtime/control.js resume-pack --project <project-directory> [--workspace-root <dir>] [--note <text>] [--write true]
+node .10x-squad/runtime/control.js context-metrics --file <transcript> [--harness copilot|claude|codex] [--thresholds 200000,272000]
+node .10x-squad/runtime/control.js lint-dispatch --file <payload> [--against <files>] [--strict true]
 ```
 
 `record-cost` rebuilds `cost.md` from the Copilot session log (`events.jsonl`): credits, calls, peak
@@ -323,6 +326,23 @@ This is an orchestration/skill policy, not a new runtime compactor or enforced s
 The checkpoint numbers and cost/quality benefit remain unvalidated. Fresh context can reduce
 accumulated-history cost; it also has handoff and rereading overhead, and total cost still grows
 with the amount of work. The budget-and-ceiling eval is paused in favor of comparing future real-work reports.
+
+### Fresh orchestrator chats, voice, and dispatch packets
+
+The orchestrator can also start fresh. At a gate boundary, under context pressure or after a long
+idle gap, Vivaldi runs `resume-pack`, which rebuilds a short seed from `project.json` and the
+artifacts (phase, next action, open questions, trace-ID ranges, workspace state, files to read) and
+prints a one-line launch prompt. The user pastes it into a new chat; Vivaldi never claims a reset
+that did not happen, and disk state outranks anything recalled. Compaction stays a fallback: after
+one, Vivaldi revalidates from disk before acting.
+
+A `voice` setting (`terse` by default, `plain`, `detailed`) controls prose only; findings,
+`## Observed`, test results and trace IDs are never shortened. Dispatches follow a fixed packet
+(Voice, Workspace, Read first, Constraints, Scope, Task, Return, Done when) that points to files
+instead of pasting them; `lint-dispatch` measures size, duplication and boilerplate.
+
+[docs/context-economics.md](docs/context-economics.md) holds the evidence for each choice, the
+measured baselines, the pre-registered targets, and what remains unproven.
 
 ## Development
 
