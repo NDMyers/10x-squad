@@ -66,6 +66,7 @@ test('context-metrics reads Copilot events: orchestrator vs subagent context, ca
   assert.deepEqual(result.orchestrator.calls_over['272000'], { calls: 1, share: 0.5 });
   assert.equal(result.subagents.calls, 1);
   assert.equal(result.subagents.cache_read_share, 0.5);
+  assert.equal(result.subagents.compactions, 1);
 });
 
 test('context-metrics reads Claude Code transcripts: dedupes streamed requests, counts compact boundaries', () => {
@@ -119,6 +120,61 @@ test('context-metrics reads Codex rollouts: last-call context, repeated token_co
   assert.equal(result.orchestrator.peak_context_tokens, 2500);
   assert.equal(result.orchestrator.compactions, 1);
   assert.equal(result.subagents, null);
+});
+
+test('context-metrics groups a Codex session with its sub-agent rollouts from any member file', () => {
+  const home = tempDir();
+  const day = (...parts) => {
+    const directory = path.join(home, ...parts);
+    fs.mkdirSync(directory, { recursive: true });
+    return directory;
+  };
+  const tokenCount = (total, context) => ({
+    type: 'event_msg',
+    timestamp: '2026-01-01T00:00:00.000Z',
+    payload: {
+      type: 'token_count',
+      info: {
+        total_token_usage: { total_tokens: total },
+        last_token_usage: { input_tokens: context, cached_input_tokens: 0, output_tokens: 1 },
+      },
+    },
+  });
+  const meta = (payload) => ({ type: 'session_meta', timestamp: '2026-01-01T00:00:00.000Z', payload });
+  const parent = writeJsonl(day('sessions', '2026', '01', '01'), 'rollout-2026-01-01T00-00-00-root.jsonl', [
+    meta({ id: 'root', session_id: 'root', source: 'cli' }),
+    tokenCount(100_000, 100_000),
+    { type: 'compacted', payload: {} },
+    tokenCount(150_000, 50_000),
+  ]);
+  writeJsonl(day('sessions', '2026', '01', '02'), 'rollout-2026-01-02T00-00-00-child.jsonl', [
+    meta({ id: 'child', session_id: 'root', parent_thread_id: 'root', source: { subagent: { thread_spawn: { parent_thread_id: 'root', depth: 1 } } } }),
+    tokenCount(60_000, 60_000),
+    { type: 'compacted', payload: {} },
+  ]);
+  const grandchild = writeJsonl(day('archived_sessions'), 'rollout-2026-01-02T01-00-00-grandchild.jsonl', [
+    meta({ id: 'grandchild', source: { subagent: { thread_spawn: { parent_thread_id: 'child', depth: 2 } } } }),
+    tokenCount(70_000, 70_000),
+  ]);
+  writeJsonl(day('sessions', '2026', '01', '01'), 'rollout-2026-01-01T02-00-00-other.jsonl', [
+    meta({ id: 'other', session_id: 'other', source: 'cli' }),
+    tokenCount(900_000, 900_000),
+  ]);
+
+  const fromParent = summarizeContext(parent);
+  assert.deepEqual(fromParent.session, { id: 'root', orchestrator_file: parent, subagent_files: 2 });
+  assert.equal(fromParent.orchestrator.calls, 2);
+  assert.equal(fromParent.orchestrator.peak_context_tokens, 100_000);
+  assert.equal(fromParent.orchestrator.compactions, 1);
+  assert.equal(fromParent.subagents.calls, 2);
+  assert.equal(fromParent.subagents.peak_context_tokens, 70_000);
+  assert.equal(fromParent.subagents.compactions, 1);
+
+  const fromGrandchild = summarizeContext(grandchild);
+  assert.deepEqual(
+    { session: fromGrandchild.session, orchestrator: fromGrandchild.orchestrator, subagents: fromGrandchild.subagents },
+    { session: fromParent.session, orchestrator: fromParent.orchestrator, subagents: fromParent.subagents }
+  );
 });
 
 test('context-metrics refuses a transcript it cannot identify and rejects bad thresholds on the CLI', () => {

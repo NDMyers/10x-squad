@@ -41,13 +41,15 @@ node .10x-squad/runtime/control.js lint-dispatch   --file <payload> [--against p
 node .10x-squad/runtime/control.js resume-pack     --project <dir> --workspace-root . [--note "..."] [--write true]
 ```
 
-`context-metrics` reads Copilot `events.jsonl`, Claude Code `.jsonl` and Codex rollout `.jsonl` or `.jsonl.zst` (needs a Node with `zlib.zstdDecompressSync`, 22.15+/24+) and reports orchestrator vs sub-agent peak and median context, cache-read share, calls above each threshold, and compactions. On 454 of 455 local Copilot sessions it matched the existing `record-cost` summary exactly (peak, calls, compactions); the remaining one was the live session. Claude `compact_boundary` detection follows the documented event shape and is tested on a synthetic fixture only; no local Claude log contained one. Antigravity keeps no per-call log that could be found, so it cannot be measured.
+`context-metrics` reads Copilot `events.jsonl`, Claude Code `.jsonl` and Codex rollout `.jsonl` or `.jsonl.zst` (needs a Node with `zlib.zstdDecompressSync`, 22.15+/24+) and reports orchestrator vs sub-agent peak and median context, cache-read share, calls above each threshold, and compactions for each. On 454 of 455 local Copilot sessions it matched the existing `record-cost` summary exactly (peak, calls, compactions); the remaining one was the live session. Codex writes each sub-agent, including sub-agents of sub-agents, to its own rollout, so for Codex pass any rollout of the session: the tool finds every rollout under the Codex `sessions` and `archived_sessions` folders that shares its top-level `session_id` (following `parent_thread_id` links when that field is absent) and reports the whole session, plus `session.id`, `orchestrator_file` and `subagent_files`. On this machine (464 rollouts) a call takes about 0.9 s, and a session's top-level and sub-agent rollouts give identical results. Claude `compact_boundary` detection follows the documented event shape and is tested on a synthetic fixture only; no local Claude log contained one. Antigravity writes plain JSON lines with `input_tokens`, `cache_read_tokens` and `output_tokens` per response, plus `CHECKPOINT` events, to `~/.gemini/antigravity/brain/<conversation>/.system_generated/logs/transcript.jsonl`. The format is undocumented and there is no reader for it yet.
 
 `lint-dispatch` is advisory: it reports size, pointer density, field coverage, duplicate share against loaded text, and warning codes (`OVER_SIZE`, `RESTATES_LOADED_TEXT`, `RESTATES_PERSONA`, `RESTATES_OWNERSHIP`, `PLEASANTRIES`, `INLINES_INSTEAD_OF_POINTING`, `MISSING_FIELDS`). The 6,000-character limit is an observed-size threshold, not a validated one.
 
 ## Baselines (M, before this change)
 
-Copilot only: 41 squad-like sessions, 212,354 credits. Some are Trivial/Lite flows where Vivaldi works directly; they were not split by tier.
+### Copilot
+
+41 squad-like sessions, 212,354 credits. Some are Trivial/Lite flows where Vivaldi works directly; they were not split by tier.
 
 **Where credits go.** Linus 48%, Vivaldi 29%, Cobalt 6%, Ralph 6%, general-purpose 4%, Sentinel 3%, Peter 3%, Einstein 1%. The orchestrator's median share per session is 51%.
 
@@ -81,14 +83,34 @@ Calls above 272k are 26% of the orchestrator's calls and about 50% of its cost. 
 
 Verbatim duplication of loaded persona or core text is about zero (median 0.000; 1 of 459 above 15%). Ownership restatement ("X owns...") appears in 78 of 459 (17%), pleasantries in 34 (7%), persona restatement in 29 (6%), over 6,000 chars in 56 (12%). Median pointer density is about 2 per 100 words. Dispatch fluff is real but small, about 0.5-1K tokens at the median; the template's main job is to hold that line and make it measurable.
 
+### Codex
+
+11 squad sessions out of 464 local rollouts (2026-02-07 to 2026-11-17). A squad session is a top-level session that mentions `10x-squad` or Vivaldi and has at least one sub-agent that mentions a persona. Each was measured with `context-metrics` on its top-level rollout, which pulled in the 107 sub-agent rollouts of those sessions. Codex logs tokens, not credits, so there is no cost split.
+
+| | Orchestrator | Sub-agents |
+|---|---|---|
+| Model calls | 1,615 (29% of all) | 3,892 |
+| Compactions | 6, in 3 of 11 sessions | 17 |
+| Peak context | median 110,175, max 225,695 | median per session 52,064, max 228,231 |
+| Median cache-read share | 0.929 | 0.839 |
+| Calls above 200k | 89 (5.5%) | 48 |
+| Calls above 272k | 0 | 0 |
+
+The 258,400-token window was recorded in 34,097 of 34,324 Codex token counts, and Codex compacts before it fills, so no call reached the 272k price tier that drives the Copilot argument above. On Codex the measurable levers are compactions and calls near the window. The Copilot and Codex numbers are not a like-for-like comparison: models, windows and tasks differ.
+
+### Claude Code and Antigravity
+
+No usable baseline. The 4 local Claude Code transcripts are not squad runs (peak context 83,892-129,686, cache-read share 0.884-0.974, no compactions, no sub-agents). Of 13 Antigravity transcripts with token counts, one mentions the squad; the largest (172 responses) peaked at 218,431 tokens and logged 8 `CHECKPOINT` events.
+
 ## Pre-registered targets
 
 Re-measure with the commands above on new squad sessions. These are targets, not results.
 
 | Metric | Baseline | Target | Tool |
 |---|---|---|---|
-| Orchestrator calls above 272k | 26% of calls | lower | `context-metrics` |
-| Orchestrator (Vivaldi) compactions | 38 across 41 sessions (60 across all agents) | lower | `context-metrics` |
+| Orchestrator calls above 272k | 26% of calls (Copilot) | lower | `context-metrics` |
+| Orchestrator (Vivaldi) compactions | Copilot: 38 across 41 sessions (60 across all agents); Codex: 6 across 11 sessions | lower | `context-metrics` |
+| Orchestrator calls above 200k | Codex: 89 of 1,615 (5.5%) | lower | `context-metrics` |
 | Dispatches with ownership restatement | 17% | lower | `lint-dispatch` |
 | Dispatches over 6,000 chars | 12% | lower | `lint-dispatch` |
 | Resume seed size | n/a | at most 2KB, every `AC#`/`K#`/`D#` in the artifacts listed | `resume-pack` |
@@ -98,7 +120,7 @@ Re-measure with the commands above on new squad sessions. These are targets, not
 ## Gaps
 
 - No head-to-head of compaction vs fresh restart with disk state; no study of an orchestrator over repeated compactions; no published cost-vs-session-length curve for coding agents.
-- The baseline is Copilot only. Antigravity cannot be measured. Claude `compact_boundary` is unverified on a real log.
+- Baselines exist for Copilot (credits) and Codex (tokens only). Claude Code has no local squad data, and `compact_boundary` is unverified on a real log. Antigravity's transcript format is undocumented, it has no reader, and whether a `CHECKPOINT` is a compaction is unverified.
 - Per-agent voice on Copilot and Antigravity is unverified; voice travels in the dispatch message, so it relies on the model following it.
 - Copilot's Anthropic cache TTL is unpublished; Codex's default TTL and auto-compaction trigger are unverified; Antigravity's cache behavior was not found.
 - Opening a fresh top-level chat needs the user (Copilot `/new <prompt>` seeds it); no harness exposes automatic same-chat clearing, so the squad hands the user the launch prompt and stops.
