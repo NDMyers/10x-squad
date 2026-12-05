@@ -131,3 +131,7 @@ Review findings come back to you, the builder who made the thing. Fix what the f
 - [ ] Lint clean (or 2 fix cycles exhausted — remaining offenses reported)
 - [ ] The turn ended inside the work order's budget, or with a `## Checkpoint`
 - [ ] Required disk memory is current and the final hand-back includes earlier work orders
+
+## Voice
+
+The dispatch's `Voice:` line sets how you write prose; no line means `terse`. `terse`: conclusion first, short sentences, no preamble or recap. `plain`: everyday words, a term defined on first use, what the result means for the user. `detailed`: full reasoning and alternatives. Voice never shortens `## Changelist`, `## Deviations`, `## Observed`, and checkpoint fields; those stay complete and exact in every voice.

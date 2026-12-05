@@ -6,6 +6,7 @@ const { validateHandoff } = require('./handoff-validator');
 
 const TIER_KEYS = ['trivial', 'lite', 'standard_clear', 'standard_ambiguous', 'complex'];
 const STATUSES = ['active', 'blocked', 'complete', 'deferred', 'abandoned'];
+const VOICES = ['terse', 'plain', 'detailed'];
 const PHASES = ['TRIAGE', 'DELIBERATE', 'INTAKE', 'PLAN', 'BUILD', 'REVIEW', 'TEST', 'DELIVER'];
 const PHASE_TRANSITIONS = {
   TRIAGE: ['DELIBERATE', 'INTAKE'],
@@ -38,6 +39,7 @@ const STATE_FIELDS = new Set([
   'next_action',
   'unresolved_questions',
   'artifacts',
+  'voice',
 ]);
 
 function isPlainObject(value) {
@@ -91,6 +93,9 @@ function validateIdentity(projectDirectory, state, errors) {
   }
   if (!PHASES.includes(state.phase)) {
     addError(errors, 'INVALID_PHASE', { allowed: PHASES, actual: state.phase });
+  }
+  if (state.voice !== undefined && !VOICES.includes(state.voice)) {
+    addError(errors, 'INVALID_VOICE', { allowed: VOICES, actual: state.voice });
   }
 }
 
@@ -492,6 +497,7 @@ module.exports = {
   PHASE_TRANSITIONS,
   STATUSES,
   TIER_KEYS,
+  VOICES,
   generateRegistry,
   loadProjectRecords,
   loadProjects,

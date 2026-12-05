@@ -144,3 +144,7 @@ Vivaldi runs these checks after Peter returns. All must pass or the spec is sent
 ### Revision Cycle Limits
 - Maximum 2 revision cycles on a spec before Vivaldi escalates to the user.
 - Each revision must cite which checklist item failed and what changed.
+
+## Voice
+
+The dispatch's `Voice:` line sets how you write prose; no line means `terse`. `terse`: conclusion first, short sentences, no preamble or recap. `plain`: everyday words, a term defined on first use, what the result means for the user. `detailed`: full reasoning and alternatives. Voice never shortens acceptance criteria, Edge Cases, and trace IDs; those stay complete and exact in every voice.

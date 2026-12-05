@@ -12,6 +12,9 @@ const { partitionFilePlan, verifyBuild } = require('./build-verifier');
 const { advancePhase } = require('./phase-runner');
 const { recordCost } = require('./cost-recorder');
 const { detectSurface } = require('./surface');
+const { summarizeContext } = require('./context-metrics');
+const { buildResumePack } = require('./resume-pack');
+const { lintFile } = require('./dispatch-lint');
 
 function parseHandoffOptions(args) {
   const options = {};
@@ -118,9 +121,12 @@ function main(argv) {
     'toggle-ui',
     'open-dashboard',
     'detect-surface',
+    'context-metrics',
+    'resume-pack',
+    'lint-dispatch',
   ].includes(command)) {
     console.error(
-      'usage: control.js <validate-handoff|validate-review|verify-build|partition-plan|advance-phase|record-cost|validate-project|transition-project|generate-registry|render-board|serve-board|toggle-ui|open-dashboard|detect-surface> [options]'
+      'usage: control.js <validate-handoff|validate-review|verify-build|partition-plan|advance-phase|record-cost|validate-project|transition-project|generate-registry|render-board|serve-board|toggle-ui|open-dashboard|detect-surface|context-metrics|resume-pack|lint-dispatch> [options]'
     );
     return 2;
   }
@@ -138,6 +144,40 @@ function main(argv) {
       });
       console.log(JSON.stringify(result));
       return 0;
+    }
+
+    if (command === 'context-metrics') {
+      const options = parseNamedPaths(args, ['file'], ['harness', 'thresholds', 'since']);
+      const thresholds = options.thresholds === undefined ? undefined : options.thresholds.split(',').map(Number);
+      if (thresholds && thresholds.some((value) => !Number.isFinite(value) || value <= 0)) {
+        throw new Error('--thresholds must be comma-separated positive token counts');
+      }
+      const result = summarizeContext(options.file, { harness: options.harness, thresholds, since: options.since });
+      console.log(JSON.stringify(result));
+      return result.ok ? 0 : 1;
+    }
+
+    if (command === 'resume-pack') {
+      const options = parseNamedPaths(args, ['project'], ['workspace-root', 'note', 'write']);
+      const result = buildResumePack({
+        projectDirectory: options.project,
+        workspaceRoot: options['workspace-root'],
+        note: options.note,
+        write: options.write === 'true',
+      });
+      console.log(JSON.stringify(result));
+      return result.ok ? 0 : 1;
+    }
+
+    if (command === 'lint-dispatch') {
+      const options = parseNamedPaths(args, ['file'], ['kind', 'against', 'max-chars', 'strict']);
+      const result = lintFile(options.file, {
+        kind: options.kind,
+        against: options.against === undefined ? [] : options.against.split(','),
+        maxChars: options['max-chars'] === undefined ? undefined : Number(options['max-chars']),
+      });
+      console.log(JSON.stringify(result));
+      return options.strict === 'true' && result.warnings.length > 0 ? 1 : 0;
     }
 
     if (command === 'detect-surface') {
