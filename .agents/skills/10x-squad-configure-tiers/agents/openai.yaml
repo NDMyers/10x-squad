@@ -1,4 +1,0 @@
-interface:
-  display_name: "Configure 10x Squad Tier Profiles"
-  short_description: "Configure tier models, reasoning, and context"
-  default_prompt: "Use $10x-squad-configure-tiers to choose each work tier's model, reasoning effort, and context tier."
