@@ -5,7 +5,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { validateHandoff } = require('./handoff-validator');
-const { generateRegistry, loadProjectRecords, transitionProject, validateProject } = require('./project-state');
+const { loadProjectRecords, renderRegistry, transitionProject, validateProject } = require('./project-state');
 const { validateReview } = require('./review-validator');
 const { openDashboard, parseBoardPort, renderBoard, serveBoard, syncProjectDashboard, toggleUi } = require('./workflow-board');
 const { partitionFilePlan, verifyBuild } = require('./build-verifier');
@@ -17,22 +17,7 @@ const { buildResumePack } = require('./resume-pack');
 const { lintFile } = require('./dispatch-lint');
 
 function parseHandoffOptions(args) {
-  const options = {};
-
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
-    if (!['--brief', '--spec', '--build'].includes(arg)) {
-      throw new Error(`Unknown option: ${arg}`);
-    }
-
-    const value = args[index + 1];
-    if (!value || value.startsWith('-')) {
-      throw new Error(`${arg} requires a path`);
-    }
-    options[arg.slice(2)] = value;
-    index += 1;
-  }
-
+  const options = parseNamedPaths(args, [], ['brief', 'spec', 'build']);
   if (!options.spec) {
     throw new Error('validate-handoff requires --spec');
   }
@@ -351,7 +336,7 @@ function main(argv) {
     const existingRegistry = fs.existsSync(options.output) ? fs.readFileSync(options.output, 'utf8') : '';
     const projects = loadProjectRecords(options['projects-root'], existingRegistry);
     fs.mkdirSync(path.dirname(path.resolve(options.output)), { recursive: true });
-    fs.writeFileSync(options.output, generateRegistry(options['projects-root'], existingRegistry));
+    fs.writeFileSync(options.output, renderRegistry(projects));
     try {
       for (const entry of fs.readdirSync(options['projects-root'], { withFileTypes: true })) {
         if (entry.isDirectory()) {

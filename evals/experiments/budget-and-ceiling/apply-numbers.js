@@ -10,6 +10,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { parseFlagPairs } = require('../../cli-args');
 
 const EDITS = [
   {
@@ -40,20 +41,9 @@ function applyNumbers(squadRoot, numbers) {
   return written;
 }
 
-function parseArgs(args) {
-  const options = {};
-  for (let index = 0; index < args.length; index += 2) {
-    const key = args[index];
-    const value = args[index + 1];
-    if (!key?.startsWith('--') || value === undefined) throw new Error('options must be --name value pairs');
-    options[key.slice(2)] = value;
-  }
-  return options;
-}
-
 function main(argv) {
   try {
-    const options = parseArgs(argv.slice(2));
+    const options = parseFlagPairs(argv.slice(2));
     if (!options['squad-root'] || !options.calls || !options.minutes || !options['no-progress']) {
       throw new Error('usage: apply-numbers.js --squad-root DIR --calls N --minutes N --no-progress N');
     }

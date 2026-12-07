@@ -128,9 +128,10 @@ function requiredArtifacts(state) {
 
 function validateArtifacts(projectDirectory, state, errors) {
   const { artifacts } = state;
+  const files = new Map();
   if (!isPlainObject(artifacts)) {
     addError(errors, 'INVALID_ARTIFACTS');
-    return;
+    return files;
   }
 
   const missingPointers = requiredArtifacts(state).filter((name) => !Object.hasOwn(artifacts, name));
@@ -161,6 +162,8 @@ function validateArtifacts(projectDirectory, state, errors) {
     }
     if (!fs.statSync(resolvedArtifact).isFile()) {
       nonFiles.push(name);
+    } else {
+      files.set(name, resolvedArtifact);
     }
   }
   if (unsafe.length > 0) {
@@ -175,33 +178,19 @@ function validateArtifacts(projectDirectory, state, errors) {
   if (nonFiles.length > 0) {
     addError(errors, 'NON_FILE_ARTIFACT_PATHS', { artifacts: sortedStrings(nonFiles) });
   }
+  return files;
 }
 
-function gateInputs(projectDirectory, state, gateName) {
-  const readArtifact = (name) => fs.readFileSync(path.resolve(projectDirectory, state.artifacts[name]), 'utf8');
+function gateInputs(files, state, gateName) {
   const usesBrief = ['standard_ambiguous', 'complex'].includes(state.tier);
-  return {
-    brief: usesBrief ? readArtifact('brief') : undefined,
-    spec: readArtifact('spec'),
-    build: gateName === 'gate_build' ? readArtifact('build') : undefined,
-  };
+  const names = [...(usesBrief ? ['brief'] : []), 'spec', ...(gateName === 'gate_build' ? ['build'] : [])];
+  if (names.some((name) => !files.has(name))) return null;
+  return Object.fromEntries(names.map((name) => [name, fs.readFileSync(files.get(name), 'utf8')]));
 }
 
-function safeGatePath(projectDirectory, state, gateName) {
-  const relativePath = state.artifacts[gateName];
-  if (!isSafeRelativePath(relativePath)) return null;
-  const candidate = path.resolve(projectDirectory, relativePath);
-  if (!fs.existsSync(candidate)) return null;
-  const projectRoot = fs.realpathSync(projectDirectory);
-  const resolved = fs.realpathSync(candidate);
-  const relative = path.relative(projectRoot, resolved);
-  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return null;
-  return fs.statSync(resolved).isFile() ? resolved : null;
-}
-
-function inspectGateArtifact(projectDirectory, state, gateName) {
-  const gatePath = safeGatePath(projectDirectory, state, gateName);
-  if (gatePath === null) return 'invalid';
+function inspectGateArtifact(files, state, gateName) {
+  const gatePath = files.get(gateName);
+  if (!gatePath) return 'invalid';
 
   let gate;
   try {
@@ -215,7 +204,9 @@ function inspectGateArtifact(projectDirectory, state, gateName) {
 
   let expected;
   try {
-    expected = validateHandoff(gateInputs(projectDirectory, state, gateName));
+    const inputs = gateInputs(files, state, gateName);
+    if (!inputs) return 'invalid';
+    expected = validateHandoff(inputs);
   } catch {
     return 'invalid';
   }
@@ -223,7 +214,7 @@ function inspectGateArtifact(projectDirectory, state, gateName) {
   return JSON.stringify(gate) === JSON.stringify(expected) ? 'current' : 'stale';
 }
 
-function validateGateArtifacts(projectDirectory, state, errors) {
+function validateGateArtifacts(files, state, errors) {
   const required = requiredArtifacts(state);
   const gateNames = ['gate_plan', 'gate_build'].filter((name) => required.includes(name));
   const invalid = [];
@@ -231,7 +222,7 @@ function validateGateArtifacts(projectDirectory, state, errors) {
   const stale = [];
 
   for (const gateName of gateNames) {
-    const result = inspectGateArtifact(projectDirectory, state, gateName);
+    const result = inspectGateArtifact(files, state, gateName);
     if (result === 'invalid') invalid.push(gateName);
     if (result === 'failed') failed.push(gateName);
     if (result === 'stale') stale.push(gateName);
@@ -250,8 +241,8 @@ function validateProjectState(projectDirectory, state) {
 
   validateIdentity(projectDirectory, state, errors);
   validateLifecycle(state, errors);
-  validateArtifacts(projectDirectory, state, errors);
-  validateGateArtifacts(projectDirectory, state, errors);
+  const files = validateArtifacts(projectDirectory, state, errors);
+  validateGateArtifacts(files, state, errors);
 
   return { ok: errors.length === 0, state, errors };
 }

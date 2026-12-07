@@ -178,6 +178,35 @@ test('an inferred loop remains in history after review resumes, including legacy
   assert.equal(reviewing.timing.non_linear.cycles.build, 2);
 });
 
+test('inspection probes each artifact once and reads regular-file content once', (t) => {
+  const { directory, state, now } = createProject(t, { phase: 'BUILD' });
+  writeAt(directory, 'gate-plan.json', '', now - 35000);
+  fs.rmSync(path.join(directory, 'review.md'));
+  fs.mkdirSync(path.join(directory, 'review.md'));
+  fs.utimesSync(path.join(directory, 'review.md'), (now - 20000) / 1000, (now - 20000) / 1000);
+  state.artifacts.sentinel_review = './review.md';
+  writeState(directory, state);
+
+  const stat = t.mock.method(fs, 'statSync');
+  const exists = t.mock.method(fs, 'existsSync');
+  const read = t.mock.method(fs, 'readFileSync');
+  const board = inspectProjectBoard(directory, { persistTelemetry: false });
+  const filenames = ['CONTEXT.md', 'brief.md', 'spec.md', 'gate-plan.json', 'build.md',
+    'gate-build.json', 'review.md', 'tests.md'];
+  const contentFiles = ['spec.md', 'gate-plan.json', 'build.md', 'gate-build.json'];
+  for (const name of filenames) {
+    const file = path.join(directory, name);
+    const calls = (spy) => spy.mock.calls.filter(({ arguments: [target] }) => target === file).length;
+    assert.equal(calls(stat), 1, name);
+    assert.equal(calls(exists), 0, name);
+    assert.equal(calls(read), Number(contentFiles.includes(name)), name);
+  }
+  assert.equal(board.session_log.find(({ actor }) => actor === 'validate-review').time, new Date(now - 20000).toISOString().slice(11, 19));
+  assert.equal(board.timing.non_linear.total_loops, 1);
+  assert.equal(board.timing.non_linear.loopbacks[0].from, 'REVIEW');
+  assert.equal(board.counts.built_files, 1);
+});
+
 test('invalid telemetry is reported instead of silently discarded', async (t) => {
   const { directory } = createProject(t);
   fs.writeFileSync(path.join(directory, 'telemetry.json'), '{invalid');
@@ -254,6 +283,29 @@ test('D2 normal HTML and JSON reads never create telemetry; offline sync still w
   assert.match(fs.readFileSync(sync.dashboard_path, 'utf8'), /Workflow Monitor/);
   assert.match(fs.readFileSync(sync.state_js_path, 'utf8'), /__10X_BOARD_UPDATE/);
   assert.ok(fs.existsSync(path.join(directory, 'telemetry.json')));
+});
+
+test('precomputed board sync writes the same files without inspecting project state again', (t) => {
+  const now = Date.parse('2026-01-01T00:00:00Z');
+  const { directory, state } = createProject(t, { now });
+  t.mock.method(Date, 'now', () => now);
+  const options = { force: true, spawnWatcher: false };
+  for (const complete of [false, true]) {
+    if (complete) {
+      writeState(directory, { ...state, phase: 'DELIVER', status: 'complete', next_action: null });
+    }
+    const board = inspectProjectBoard(directory);
+    const fresh = syncProjectDashboard(directory, options);
+    const html = fs.readFileSync(fresh.dashboard_path);
+    const payload = fs.readFileSync(fresh.state_js_path);
+    const read = t.mock.method(fs, 'readFileSync');
+    assert.deepEqual(syncProjectDashboard(directory, { ...options, board }), fresh);
+    assert.ok(!read.mock.calls.some(({ arguments: [filename] }) => filename === path.join(directory, 'project.json')));
+    read.mock.restore();
+    assert.deepEqual(fs.readFileSync(fresh.dashboard_path), html);
+    assert.deepEqual(fs.readFileSync(fresh.state_js_path), payload);
+    assert.equal(fs.existsSync(path.join(directory, '.board-watcher.pid')), false);
+  }
 });
 
 test('D2 fixed HTTP surface rejects missing state and unlisted routes or Hosts', async (t) => {
@@ -363,6 +415,36 @@ test('D2 simulation animates client-side without making a request', (t) => {
   assert.equal(element('sim-btn').textContent, 'Running...');
   assert.match(element('session-log').innerHTML, /Routing task to Plan group/);
   assert.deepEqual(requests, []);
+});
+
+test('both renderer exports share rework wiring and SVG geometry', (t) => {
+  const { directory } = createProject(t, { phase: 'BUILD' });
+  assert.equal(renderHtmlDashboard, require('../assets/runtime/dashboard-html').renderHtmlDashboard);
+  const { context, element } = dashboardClient(renderHtmlDashboard(inspectProjectBoard(directory)));
+  const attributes = new Map();
+  const tracked = ['path-fanout-2', 'track-fanout-2', 'path-fanin-0', 'arr-fanout-2'];
+  for (const id of tracked) {
+    element(id).setAttribute = (key, value) => attributes.set(`${id}.${key}`, value);
+  }
+  context.applyStageVisuals('rework-to-build');
+  assert.equal(element('gate-node').className, 'gate-node gate-active');
+  assert.equal(element('cl-verify-2').className, 'code-line hl');
+  assert.equal(attributes.get('path-fanout-2.class'), 'wire-base wire-active-amber wire-dashed');
+  assert.equal(attributes.get('path-fanin-0.class'), 'wire-base wire-done');
+  context.applyStageVisuals('signoff');
+  assert.equal(element('gate-node').className, 'gate-node');
+  assert.equal(element('left-rail').className, 'left-rail receiving');
+  assert.equal(attributes.get('path-fanout-2.class'), 'wire-base wire-done');
+
+  Object.assign(element('cards-row'), { clientWidth: 300, offsetHeight: 200 });
+  ['plan', 'build', 'verify'].forEach((id, index) => {
+    Object.assign(element(`pcard-${id}`), { offsetLeft: 100 * index, offsetWidth: 100, offsetTop: 0, offsetHeight: 180 });
+  });
+  context.syncSvgGeometry();
+  assert.equal(attributes.get('path-fanout-2.d'), 'M 150 0 L 150 13 L 250 13 L 250 22');
+  assert.equal(attributes.get('track-fanout-2.d'), attributes.get('path-fanout-2.d'));
+  assert.equal(attributes.get('path-fanin-0.d'), 'M 50 -20 L 50 14 L 150 14 L 150 24');
+  assert.equal(attributes.get('arr-fanout-2.points'), '246.5,20 250.0,26 253.5,20');
 });
 
 function serveCli(project, ...port) {

@@ -430,6 +430,95 @@ test('D4 advance-phase reports lock reclaim even when the stored version moved',
   assert.equal(applied.lock_reclaimed, true);
 });
 
+test('advance scores one dashboard inspection and keeps strict BUILD verification separate', async (t) => {
+  const verifier = require('../assets/runtime/build-verifier');
+  const verification = t.mock.method(verifier, 'verifyBuild');
+  const boardModule = require.resolve('../assets/runtime/workflow-board');
+  const runnerModule = require.resolve('../assets/runtime/phase-runner');
+  const cachedBoard = require.cache[boardModule];
+  const cachedRunner = require.cache[runnerModule];
+  let run;
+  let inspection;
+  try {
+    delete require.cache[boardModule];
+    delete require.cache[runnerModule];
+    inspection = t.mock.method(require(boardModule), 'inspectProjectBoard');
+    run = require(runnerModule).advancePhase;
+  } finally {
+    require.cache[boardModule] = cachedBoard;
+    require.cache[runnerModule] = cachedRunner;
+  }
+
+  for (const [name, from, to, drift, disableUi, failSync, verifies] of [
+    ['PLAN advance with advisory drift', 'PLAN', 'BUILD', true, false, false, [false]],
+    ['strict BUILD exit', 'BUILD', 'REVIEW', false, false, false, [true, false]],
+    ['strict BUILD rejection', 'BUILD', 'REVIEW', true, false, false, [true]],
+    ['disabled UI', 'PLAN', 'BUILD', false, true, false, [false]],
+    ['dashboard write failure', 'PLAN', 'BUILD', false, false, true, [false]],
+  ]) {
+    await t.test(name, (t) => {
+      verification.mock.resetCalls();
+      inspection.mock.resetCalls();
+      const directory = fs.mkdtempSync(path.join(os.tmpdir(), '10x-advance-count-'));
+      t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+      const workspaceRoot = path.join(directory, 'workspace');
+      const uiPath = path.join(workspaceRoot, '.10x-squad', 'ui.json');
+      fs.mkdirSync(path.dirname(uiPath), { recursive: true });
+      fs.writeFileSync(uiPath, JSON.stringify({ enabled: !disableUi, auto_open: false }));
+      const stateFile = path.join(directory, 'project.json');
+      const dashboard = path.join(directory, 'dashboard.html');
+      if (failSync) fs.mkdirSync(dashboard);
+      fs.writeFileSync(stateFile, JSON.stringify({
+        schema_version: 1,
+        slug: path.basename(directory),
+        title: 'Count board inspections',
+        tier: 'standard_ambiguous',
+        status: 'active',
+        phase: from,
+        updated_at: '2026-10-15T10:00:00.000Z',
+        next_action: 'Advance after verification.',
+        unresolved_questions: [],
+        artifacts: {
+          context: 'CONTEXT.md', brief: 'brief.md', spec: 'spec.md', gate_plan: 'gate-plan.json', build: 'build.md',
+        },
+      }));
+      fs.writeFileSync(path.join(directory, 'CONTEXT.md'), '# Context');
+      fs.writeFileSync(path.join(directory, 'brief.md'), sampleBrief);
+      fs.writeFileSync(path.join(directory, 'spec.md'), sampleSpec);
+      fs.writeFileSync(path.join(directory, 'gate-plan.json'), JSON.stringify(validateHandoff({ brief: sampleBrief, spec: sampleSpec })));
+      const cited = drift ? sampleBuild.replace('payment_calculator.rb', 'unplanned.rb') : sampleBuild;
+      fs.writeFileSync(path.join(directory, 'build.md'), `${cited}- \`notes.txt\` (support) — Working notes.\n`);
+
+      const result = run({ projectDirectory: directory, targetPhase: to, workspaceRoot, enforceFilePlan: true });
+      const rejected = from === 'BUILD' && drift;
+      assert.equal(result.ok, !rejected, JSON.stringify(result.errors));
+      assert.equal(inspection.mock.callCount(), rejected ? 0 : 1);
+      assert.deepEqual(verification.mock.calls.map(({ arguments: [input] }) => input.enforceFilePlan), verifies);
+      assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).phase, rejected ? from : to);
+      if (from === 'BUILD') {
+        assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory, 'gate-verify-build.json'), 'utf8')), result.build_verification);
+      }
+      if (rejected) {
+        assert.deepEqual(result.errors.map(({ code }) => code), ['UNPLANNED_BUILD_FILES', 'UNTOUCHED_FILE_PLAN_ENTRIES']);
+        assert.equal(fs.existsSync(dashboard), false);
+        return;
+      }
+      assert.deepEqual(result.sharpness, inspection.mock.calls[0].result.sharpness);
+      assert.equal(result.sharpness.build_scope, drift ? 0.88 : 1);
+      if (failSync) {
+        assert.equal(result.ui, null);
+        assert.equal(result.board_error.code, 'BOARD_UPDATE_FAILED');
+      } else if (disableUi) {
+        assert.equal(result.ui.dashboard_path, null);
+        assert.equal(fs.existsSync(dashboard), false);
+      } else {
+        const script = fs.readFileSync(result.ui.state_js_path, 'utf8');
+        assert.match(script, /"built_files\\":1/);
+      }
+    });
+  }
+});
+
 test('toggle-ui CLI toggles workspace UI config and controls automatic dashboard.html syncing', () => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), '10x-squad-toggle-ui-'));
   const projectDir = path.join(workspace, 'ui-demo');

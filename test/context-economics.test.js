@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const zlib = require('node:zlib');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 
@@ -185,6 +186,80 @@ test('context-metrics refuses a transcript it cannot identify and rejects bad th
   const cli = control('context-metrics', '--file', unknown, '--thresholds', 'abc');
   assert.equal(cli.status, 2);
   assert.match(cli.stderr, /positive token counts/);
+});
+
+test('Codex discovery reads only bounded headers and preserves split UTF-8 and EOF records', (t) => {
+  const directory = tempDir();
+  const meta = (payload) => ({ type: 'session_meta', payload });
+  const tokenCount = (input) => ({
+    type: 'event_msg',
+    payload: {
+      type: 'token_count',
+      info: { total_token_usage: { total_tokens: input + 1 }, last_token_usage: { input_tokens: input, output_tokens: 1 } },
+    },
+  });
+  const id = 'root-💡';
+  const main = writeJsonl(directory, 'rollout-root.jsonl', [meta({ id }), tokenCount(100)]);
+  const prefix = '{"type":"session_meta","payload":{"id":"child","padding":"';
+  const suffix = '","parent_thread_id":"root-';
+  const padding = 'x'.repeat(4095 - Buffer.byteLength(prefix + suffix));
+  const childHeader = `${prefix}${padding}${suffix}💡"}}`;
+  const child = path.join(directory, 'rollout-child.jsonl');
+  assert.equal(Buffer.from(childHeader).indexOf(Buffer.from('💡')), 4095);
+  fs.writeFileSync(child, `${childHeader}\r\n${JSON.stringify(tokenCount(200))}\r\n`);
+  fs.writeFileSync(path.join(directory, 'rollout-no-newline.jsonl'), JSON.stringify(meta({ id: 'eof', session_id: id })));
+  fs.writeFileSync(path.join(directory, 'rollout-empty.jsonl'), '');
+  fs.writeFileSync(path.join(directory, 'rollout-malformed.jsonl'), `not JSON\n${JSON.stringify(meta({ id: 'ignored', session_id: id }))}`);
+  const other = writeJsonl(directory, 'rollout-unrelated.jsonl', [meta({ id: 'unrelated' })]);
+  const size = fs.statSync(other).size;
+  fs.truncateSync(other, size + 8 * 1024 * 1024);
+
+  const opened = new Set();
+  const openSync = fs.openSync;
+  const readSync = fs.readSync;
+  let bytesRead = 0;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    const fd = openSync(file, ...args);
+    if (file === other) opened.add(fd);
+    else opened.delete(fd);
+    return fd;
+  });
+  t.mock.method(fs, 'readSync', (fd, ...args) => {
+    const count = readSync(fd, ...args);
+    if (opened.has(fd)) bytesRead += count;
+    return count;
+  });
+  const wholeFile = t.mock.method(fs, 'readFileSync');
+  for (const extra of [0, 16 * 1024 * 1024]) {
+    fs.truncateSync(other, size + 8 * 1024 * 1024 + extra);
+    bytesRead = 0;
+    const summary = summarizeContext(main);
+    assert.ok(bytesRead >= size && bytesRead <= size + 4096, `header discovery read ${bytesRead} bytes`);
+    assert.deepEqual(summary.session, { id, orchestrator_file: main, subagent_files: 2 });
+    assert.equal(summary.orchestrator.peak_context_tokens, 100);
+    assert.equal(summary.subagents.peak_context_tokens, 200);
+    assert.equal(summary.subagents.calls, 1);
+  }
+  assert.ok(!wholeFile.mock.calls.some(({ arguments: [file] }) => file === other));
+});
+
+test('Codex compressed rollout grouping and the unsupported-runtime diagnostic still work', (t) => {
+  const directory = tempDir();
+  const main = writeJsonl(directory, 'rollout-root.jsonl', [{ type: 'session_meta', payload: { id: 'root' } }]);
+  const archive = path.join(directory, 'rollout-child.jsonl.zst');
+  const header = JSON.stringify({ type: 'session_meta', payload: { id: 'child', session_id: 'root' } });
+  const decompress = Object.getOwnPropertyDescriptor(zlib, 'zstdDecompressSync');
+  if (typeof zlib.zstdCompressSync === 'function') {
+    fs.writeFileSync(archive, zlib.zstdCompressSync(Buffer.from(`${header}\n`)));
+    assert.equal(summarizeContext(main).session.subagent_files, 1);
+    assert.equal(summarizeContext(archive).session.id, 'root');
+    t.after(() => Object.defineProperty(zlib, 'zstdDecompressSync', decompress));
+    Object.defineProperty(zlib, 'zstdDecompressSync', { ...decompress, value: undefined });
+  } else {
+    fs.writeFileSync(archive, header);
+  }
+  assert.equal(summarizeContext(main).session.subagent_files, 0);
+  assert.throws(() => summarizeContext(archive), { message: 'This Node.js has no zstd support (needs 22.15+); decompress the .zst file first' });
 });
 
 function makeProject(root, overrides = {}) {

@@ -13,7 +13,9 @@ const packageRoot = path.resolve(__dirname, '..');
 const evalRoot = path.join(packageRoot, 'evals');
 const experimentRoot = path.join(evalRoot, 'experiments', 'budget-and-ceiling');
 
-const { costColumns } = require('../evals/cost-columns');
+const { costColumns, locateLog } = require('../evals/cost-columns');
+const { parseFlagPairs } = require('../evals/cli-args');
+const { resolveEventsPath, sessionStateRoot } = require('../assets/runtime/cost-recorder');
 const { buildArmConfig } = require('../evals/experiments/budget-and-ceiling/arm-routing');
 const { applyNumbers } = require('../evals/experiments/budget-and-ceiling/apply-numbers');
 const { pack, reveal, parseCsv } = require('../evals/blind');
@@ -96,6 +98,61 @@ test('cost columns find the session log for a workdir when stdout has no usage r
   });
   assert.equal(columns.cost_source, 'session-log');
   assert.equal(columns.peak_context_tokens, 1000);
+});
+
+test('cost recorder and eval lookup share explicit, COPILOT_HOME, and default-home paths', () => {
+  const homeDir = tempDir();
+  const pointer = path.join(homeDir, 'stdout.jsonl');
+  fs.writeFileSync(pointer, '{"type":"session.start","data":{"sessionId":"abc"}}\n');
+  for (const [env, expectedRoot] of [
+    [{ COPILOT_HOME: path.join(homeDir, 'custom') }, path.join(homeDir, 'custom', 'session-state')],
+    [{}, path.join(homeDir, '.copilot', 'session-state')],
+  ]) {
+    assert.equal(sessionStateRoot({ env, homeDir }), expectedRoot);
+    const sessionLog = path.join(expectedRoot, 'abc', 'events.jsonl');
+    fs.mkdirSync(path.dirname(sessionLog), { recursive: true });
+    fs.writeFileSync(sessionLog, `${usageLine()}\n`);
+    assert.deepEqual(resolveEventsPath({ sessionId: 'abc', env, homeDir }), { path: sessionLog, sessionId: 'abc' });
+    assert.deepEqual(locateLog({ events: pointer, env, homeDir }), { logPath: sessionLog, source: 'session-log' });
+    assert.deepEqual(resolveEventsPath({ eventsPath: sessionLog, env, homeDir }), { path: sessionLog, sessionId: null });
+    assert.deepEqual(locateLog({ events: sessionLog, env, homeDir }), { logPath: sessionLog, source: 'stdout' });
+  }
+});
+
+test('shared eval flag pairs keep last-wins parsing and command-specific diagnostics', (t) => {
+  const cwd = tempDir();
+  assert.deepEqual(parseFlagPairs(['--key', 'first', '--key', '--literal', '--empty', '']), { key: '--literal', empty: '' });
+  assert.throws(() => parseFlagPairs(['--out']), { message: 'options must be --name value pairs' });
+  assert.throws(() => parseFlagPairs(['positional', 'value']), { message: 'options must be --name value pairs' });
+  const launch = (script, args) => spawnSync(process.execPath, [path.join(evalRoot, script), ...args], { cwd, encoding: 'utf8' });
+  for (const [script, args, command, missing] of [
+    ['blind.js', ['pack'], 'blind', 'pack needs --csv, --task and --out'],
+    ['normalize-events.js', [], 'normalize-events', '--events is required'],
+    ['cost-columns.js', [], 'cost-columns', null],
+    ['experiments/budget-and-ceiling/apply-numbers.js', [], 'apply-numbers',
+      'usage: apply-numbers.js --squad-root DIR --calls N --minutes N --no-progress N'],
+    ['experiments/budget-and-ceiling/arm-routing.js', [], 'arm-routing',
+      'usage: arm-routing.js --base FILE --out FILE --linus-context-tier default|long_context|auto [--harness NAME]'],
+  ]) {
+    for (const bad of [['--out'], ['positional', 'value']]) {
+      const result = launch(script, [...args, ...bad]);
+      assert.equal(result.status, 2, command);
+      assert.equal(result.stderr.trimEnd(), `${command} failed: options must be --name value pairs`);
+      assert.equal(result.stdout, '');
+    }
+    const noOptions = launch(script, args);
+    assert.equal(noOptions.status, missing ? 2 : 0, command);
+    assert.equal(noOptions.stderr.trimEnd(), missing ? `${command} failed: ${missing}` : '');
+    if (!missing) assert.equal(JSON.parse(noOptions.stdout).cost_source, 'none');
+  }
+  assert.deepEqual(fs.readdirSync(cwd), []);
+  fs.writeFileSync(path.join(cwd, 'events.jsonl'), '{"type":"session.start"}\n');
+  const normalized = launch('normalize-events.js', [
+    '--events', 'missing.jsonl', '--events', 'events.jsonl', '--harness', 'copilot-cli',
+    '--model', '--literal', '--duration-ms', '25', '--exit-code', '0',
+  ]);
+  assert.equal(normalized.status, 0, normalized.stderr);
+  assert.equal(JSON.parse(normalized.stdout).requested_model, '--literal');
 });
 
 function guarded(args, command) {

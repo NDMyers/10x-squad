@@ -29,11 +29,29 @@ function readText(filePath) {
   return buffer.toString('utf8');
 }
 
+function readRolloutHeader(filePath) {
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const chunks = [];
+    for (;;) {
+      const chunk = Buffer.allocUnsafe(4096);
+      const length = fs.readSync(fd, chunk, 0, chunk.length, null);
+      if (length === 0) break;
+      const data = chunk.subarray(0, length);
+      const newline = data.indexOf(0x0a);
+      chunks.push(newline === -1 ? data : data.subarray(0, newline));
+      if (newline !== -1) break;
+    }
+    return Buffer.concat(chunks).toString('utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function readFirstEvent(filePath) {
   try {
-    const text = readText(filePath);
-    const end = text.indexOf('\n');
-    return JSON.parse(end === -1 ? text : text.slice(0, end));
+    const header = filePath.endsWith('.zst') ? readText(filePath).split('\n', 1)[0] : readRolloutHeader(filePath);
+    return JSON.parse(header);
   } catch {
     return null;
   }

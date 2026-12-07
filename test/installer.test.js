@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
-const { symlinkOrSkip } = require('./support/platform');
+const { posixShell, requiresPosixShell, symlinkOrSkip } = require('./support/platform');
 
 const packageRoot = path.resolve(__dirname, '..');
 const cliPath = path.join(packageRoot, 'bin', '10x-squad.js');
@@ -42,7 +42,7 @@ const {
   composeVivaldi,
   composePersonaAgents,
 } = require('../lib/compose');
-const { antigravityHomeMirrorAssets, detectShadowedSkills, installTenXSquad } = require('../lib/installer');
+const { antigravityHomeMirrorAssets, detectShadowedSkills, installTenXSquad, uninstallTenXSquad } = require('../lib/installer');
 
 // Same CLI-style args as runCli, but returns the structured install result so
 // the shadow report can be asserted directly rather than scraped from stderr.
@@ -230,6 +230,31 @@ test('install rejects a symlinked parent directory without writing outside the w
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /symbolic link/i);
   assert.deepEqual(fs.readdirSync(external), []);
+});
+
+test('install rechecks owned paths after creating the parent directory', (t) => {
+  const workspace = makeTempDir();
+  const outside = makeTempDir();
+  t.after(() => {
+    fs.rmSync(workspace, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  });
+  const probe = path.join(workspace, 'probe');
+  if (!symlinkOrSkip(t, outside, probe, 'junction')) return;
+  fs.unlinkSync(probe);
+
+  const runtime = path.join(workspace, '.10x-squad', 'runtime');
+  const mkdir = fs.mkdirSync;
+  t.mock.method(fs, 'mkdirSync', (directory, options) => {
+    const result = mkdir(directory, options);
+    if (directory === runtime) {
+      fs.rmdirSync(runtime);
+      fs.symlinkSync(outside, runtime, 'junction');
+    }
+    return result;
+  });
+  assert.throws(() => installTenXSquad({ directory: workspace }), /symbolic link/i);
+  assert.deepEqual(fs.readdirSync(outside), []);
 });
 
 test('install does not create or modify CAT installation files', () => {
@@ -578,6 +603,73 @@ test('antigravityHomeMirrorAssets mirrors Antigravity entrypoint, personas, and 
   assert.ok(mirrorTargets.has('.gemini/config/skills/10x-squad/SKILL.md'));
   assert.ok(mirrorTargets.has('.gemini/config/agents/10x-einstein.md'));
   assert.ok(mirrorTargets.has('.gemini/config/skills/10x-linus-build/SKILL.md'));
+});
+
+test('home mirror manifests keep workspace bytes and order, and uninstall only owned files', (t) => {
+  const workspace = makeTempDir();
+  const home = makeTempDir();
+  t.after(() => {
+    fs.rmSync(workspace, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  t.mock.method(os, 'homedir', () => home);
+  const { assetsFor, copilotHomeMirrorAssets } = require('../lib/installer');
+  const mirrors = [copilotHomeMirrorAssets(), antigravityHomeMirrorAssets()];
+  for (const [index, [harness, workspaceRoot, homeRoot]] of [
+    ['copilot', '.github', '.copilot'], ['antigravity', '.agents', '.gemini/config'],
+  ].entries()) {
+    const expected = harnessAssets[harness].map((asset) => ({
+      target: homeRoot + asset.target.slice(workspaceRoot.length), content: expectedContent(asset),
+    }));
+    assert.deepEqual(mirrors[index].map((asset) => ({ target: asset.target, content: expectedContent(asset) })), expected);
+  }
+  const mirrorTargets = mirrors.flat().map(({ target }) => target);
+  assert.ok(assetsFor('all', { targetDirectory: workspace }).every(({ target }) => !mirrorTargets.includes(target)));
+  const result = installTenXSquad({ directory: home });
+  assert.deepEqual(result.installed.slice(-mirrorTargets.length), mirrorTargets);
+  assertInstalledAssets(home, mirrors.flat());
+  const unrelated = path.join(home, '.copilot', 'agents', 'unrelated.agent.md');
+  fs.writeFileSync(unrelated, 'local customization');
+  uninstallTenXSquad({ directory: home });
+  assert.ok(mirrorTargets.every((target) => !fs.existsSync(path.join(home, target))));
+  assert.equal(fs.readFileSync(unrelated, 'utf8'), 'local customization');
+});
+
+test('fresh install deploys the standalone dashboard renderer and source-only sync tracks it', { skip: requiresPosixShell() }, (t) => {
+  const workspace = makeTempDir();
+  t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+  runCli(['install', '--harness', 'all'], workspace);
+  const renderer = '.10x-squad/runtime/dashboard-html.js';
+  assert.deepEqual(fs.readFileSync(path.join(workspace, renderer)), fs.readFileSync(path.join(packageRoot, 'assets/runtime/dashboard-html.js')));
+  fs.writeFileSync(path.join(workspace, 'project.json'), JSON.stringify({
+    slug: 'deployed', title: 'Deployed renderer', phase: 'TRIAGE', status: 'active', tier: 'lite',
+    updated_at: '2026-12-06T00:00:00.000Z', next_action: 'Choose a tier.',
+  }));
+  const installed = (args) => spawnSync(process.execPath, args, { cwd: workspace, encoding: 'utf8', env: { ...process.env, NODE_PATH: '' } });
+  const html = installed(['.10x-squad/runtime/control.js', 'render-board', '--project', '.', '--format', 'html']);
+  assert.equal(html.status, 0, html.stderr);
+  assert.match(html.stdout, /"title":"Deployed renderer"/);
+  const skillRoot = '.github/skills/10x-squad-configure-tiers/scripts';
+  const routing = installed(['-e', `
+    const config = require('./${skillRoot}/model-tier-config.js');
+    require('./${skillRoot}/model-id-resolver.js');
+    const profile = { assignments: config.expandDefaultAll('fixture-model') };
+    const workspaceConfig = config.upsertProfile(null, 'copilot-cli', profile, new Date().toISOString());
+    console.log(config.resolve({ workspaceConfig, harness: 'copilot-cli', tier: 'lite', persona: 'linus' }).model);
+  `]);
+  assert.equal(routing.status, 0, routing.stderr);
+  assert.equal(routing.stdout.trim(), 'fixture-model');
+
+  const checkSync = () => spawnSync(posixShell(), [path.join(packageRoot, 'evals', 'check-sync.sh'), '--source-only'], {
+    cwd: workspace, encoding: 'utf8', env: { ...process.env, SQUAD_ROOT: workspace },
+  });
+  const current = checkSync();
+  assert.equal(current.status, 0, current.stdout + current.stderr);
+  assert.match(current.stdout, /dashboard-html\.js: live == assets/);
+  fs.rmSync(path.join(workspace, renderer));
+  const missing = checkSync();
+  assert.equal(missing.status, 1, missing.stdout + missing.stderr);
+  assert.match(missing.stdout, /dashboard-html\.js: missing/);
 });
 
 test('targeted uninstall removes the shared runtime when no installed harness remains', () => {

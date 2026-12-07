@@ -95,6 +95,17 @@ const DEFAULT_DISPATCH_CAPABILITY = {
   context_tier: ['auto'],
 };
 
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function dispatchCapability(harness) {
+  // Only own keys match, so a harness named `__proto__` gets the default capability.
+  return typeof harness === 'string' && Object.hasOwn(HARNESS_DISPATCH_CAPABILITIES, harness)
+    ? HARNESS_DISPATCH_CAPABILITIES[harness]
+    : DEFAULT_DISPATCH_CAPABILITY;
+}
+
 // Deep-freeze so two consumers sharing one module instance cannot mutate each
 // other's view of the vocabulary.
 function deepFreeze(value) {
@@ -112,4 +123,6 @@ module.exports = deepFreeze({
   ADVISORY_KEYS,
   HARNESS_DISPATCH_CAPABILITIES,
   DEFAULT_DISPATCH_CAPABILITY,
+  isPlainObject,
+  dispatchCapability,
 });

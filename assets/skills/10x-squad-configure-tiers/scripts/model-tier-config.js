@@ -14,7 +14,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-const CONSTANTS = require('./routing-constants.js');
+const { TIER_KEYS, PERSONA_KEYS, ADVISORY_KEYS, dispatchCapability, isPlainObject } = require('./routing-constants.js');
 
 const SCHEMA_VERSION = 3;
 const READABLE_SCHEMA_VERSIONS = new Set([1, 2, 3]);
@@ -24,7 +24,6 @@ const READABLE_SCHEMA_VERSIONS = new Set([1, 2, 3]);
 // install breaks. The stored `schema_version` is the ONLY version discriminator
 // — never infer the shape by sniffing leaf types.
 const MATRIX_SCHEMA_VERSION = 3;
-const { TIER_KEYS, PERSONA_KEYS, ADVISORY_KEYS } = CONSTANTS;
 const CONFIG_FIELDS = new Set(['schema_version', 'updated_at', 'harnesses']);
 const PROFILE_FIELDS = new Set(['assignments', 'dispatch_settings', 'advisory', 'model_checks']);
 const DISPATCH_SETTING_FIELDS = new Set(['reasoning_effort', 'context_tier']);
@@ -32,26 +31,6 @@ const DISPATCH_SETTING_FIELDS = new Set(['reasoning_effort', 'context_tier']);
 // context tier of its own parent, and offering the field would imply otherwise.
 const ADVISORY_ENTRY_FIELDS = new Set(['model', 'reasoning_effort']);
 
-// Per-harness runtime-setting vocabulary, wrapped for set membership from the
-// canonical arrays in routing-constants.js. `new Set(array)` preserves insertion
-// order, so the accepted-value lists in error messages stay byte-identical to
-// the declared vocabulary.
-function asCapability({ reasoning_effort, context_tier }) {
-  return { reasoning_effort: new Set(reasoning_effort), context_tier: new Set(context_tier) };
-}
-const HARNESS_DISPATCH_CAPABILITIES = Object.fromEntries(
-  Object.entries(CONSTANTS.HARNESS_DISPATCH_CAPABILITIES).map(([h, cap]) => [h, asCapability(cap)])
-);
-const DEFAULT_DISPATCH_CAPABILITY = asCapability(CONSTANTS.DEFAULT_DISPATCH_CAPABILITY);
-
-function dispatchCapability(harness) {
-  // Object.hasOwn, not a bare lookup: a harness literally named "__proto__" (or
-  // another inherited key) must fall through to the default, not resolve to
-  // Object.prototype.
-  return typeof harness === 'string' && Object.hasOwn(HARNESS_DISPATCH_CAPABILITIES, harness)
-    ? HARNESS_DISPATCH_CAPABILITIES[harness]
-    : DEFAULT_DISPATCH_CAPABILITY;
-}
 const CHECK_FIELDS = new Set(['display_name', 'status', 'method', 'source', 'checked_at']);
 const CHECK_STATUSES = new Set(['verified', 'unverified']);
 const CREDENTIAL_FIELD = /^(api[_-]?key|token|secret|password|passphrase|authorization|bearer|credentials?)$/i;
@@ -62,10 +41,6 @@ const CONFIGURE_HINT = 'Run /10x-squad-configure-tiers to configure work-tier mo
 // 0 resolved · 2 missing/corrupt/incomplete configuration or invalid input ·
 // 3 active harness profile missing · 4 invalid tier · 5 I/O or internal failure.
 const EXIT = { OK: 0, CONFIG: 2, HARNESS: 3, TIER: 4, IO: 5 };
-
-function isPlainObject(v) {
-  return v !== null && typeof v === 'object' && !Array.isArray(v);
-}
 
 function defineOwnDataProperty(target, key, value) {
   Object.defineProperty(target, key, {
@@ -126,11 +101,10 @@ function validateDispatchSettings(dispatchSettings, { where = 'dispatch_settings
     for (const field of Object.keys(setting)) {
       if (!DISPATCH_SETTING_FIELDS.has(field)) errors.push(fieldError(`${where}.${tier}`, field));
     }
-    if (!Object.hasOwn(setting, 'reasoning_effort') || !cap.reasoning_effort.has(setting.reasoning_effort)) {
-      errors.push(`${where}.${tier}.reasoning_effort must be one of ${[...cap.reasoning_effort].join(', ')} ${forHarness}`);
-    }
-    if (!Object.hasOwn(setting, 'context_tier') || !cap.context_tier.has(setting.context_tier)) {
-      errors.push(`${where}.${tier}.context_tier must be one of ${[...cap.context_tier].join(', ')} ${forHarness}`);
+    for (const field of DISPATCH_SETTING_FIELDS) {
+      if (!Object.hasOwn(setting, field) || !cap[field].includes(setting[field])) {
+        errors.push(`${where}.${tier}.${field} must be one of ${cap[field].join(', ')} ${forHarness}`);
+      }
     }
   }
   for (const key of Object.keys(dispatchSettings)) {
@@ -139,8 +113,7 @@ function validateDispatchSettings(dispatchSettings, { where = 'dispatch_settings
   return errors;
 }
 
-// Schema 3: one settings row per persona.
-function validateDispatchSettingsMatrix(matrix, { where = 'dispatch_settings', harness } = {}) {
+function validatePersonaMatrix(matrix, where, validateRow, unknownKeyError = fieldError) {
   if (!isPlainObject(matrix)) {
     return [`${where} must be an object with exactly the six canonical persona keys`];
   }
@@ -150,12 +123,25 @@ function validateDispatchSettingsMatrix(matrix, { where = 'dispatch_settings', h
       errors.push(`${where}: missing canonical persona key ${JSON.stringify(persona)}`);
       continue;
     }
-    errors.push(...validateDispatchSettings(matrix[persona], { where: `${where}.${persona}`, harness }));
+    errors.push(...validateRow(matrix[persona], `${where}.${persona}`));
   }
   for (const key of Object.keys(matrix)) {
-    if (!PERSONA_KEYS.includes(key)) errors.push(fieldError(where, key));
+    if (!PERSONA_KEYS.includes(key)) errors.push(unknownKeyError(where, key));
   }
   return errors;
+}
+
+function validateDispatchSettingsMatrix(matrix, { where = 'dispatch_settings', harness } = {}) {
+  return validatePersonaMatrix(matrix, where, (row, where) => validateDispatchSettings(row, { where, harness }));
+}
+
+function exactModelError(model, where) {
+  if (typeof model !== 'string' || model.trim() === '') {
+    return `${where}: value must be a non-empty exact model identifier, got ${JSON.stringify(model)}`;
+  }
+  if (isForbiddenAssignment(model)) {
+    return `${where}: ${JSON.stringify(model)} is not an exact model identifier (auto/inherit are banned)`;
+  }
 }
 
 // One persona's assignment row: exactly the five canonical tiers, each an exact
@@ -170,12 +156,8 @@ function validateAssignmentRow(row, { where = 'assignments' } = {}) {
       errors.push(`${where}: missing canonical tier key ${JSON.stringify(tier)}`);
       continue;
     }
-    const v = row[tier];
-    if (typeof v !== 'string' || v.trim() === '') {
-      errors.push(`${where}.${tier}: value must be a non-empty exact model identifier, got ${JSON.stringify(v)}`);
-    } else if (isForbiddenAssignment(v)) {
-      errors.push(`${where}.${tier}: ${JSON.stringify(v)} is not an exact model identifier (auto/inherit are banned)`);
-    }
+    const error = exactModelError(row[tier], `${where}.${tier}`);
+    if (error) errors.push(error);
   }
   for (const key of Object.keys(row)) {
     if (!TIER_KEYS.includes(key)) {
@@ -185,25 +167,10 @@ function validateAssignmentRow(row, { where = 'assignments' } = {}) {
   return errors;
 }
 
-// Schema 3: one assignment row per persona.
-function validateAssignmentMatrix(matrix, { where = 'assignments' } = {}) {
-  if (!isPlainObject(matrix)) {
-    return [`${where} must be an object with exactly the six canonical persona keys`];
-  }
-  const errors = [];
-  for (const persona of PERSONA_KEYS) {
-    if (!Object.hasOwn(matrix, persona)) {
-      errors.push(`${where}: missing canonical persona key ${JSON.stringify(persona)}`);
-      continue;
-    }
-    errors.push(...validateAssignmentRow(matrix[persona], { where: `${where}.${persona}` }));
-  }
-  for (const key of Object.keys(matrix)) {
-    if (!PERSONA_KEYS.includes(key)) {
-      errors.push(`${where}: unknown persona key ${JSON.stringify(key)}; canonical keys are ${PERSONA_KEYS.join(', ')}`);
-    }
-  }
-  return errors;
+function validateAssignmentMatrix(matrix) {
+  return validatePersonaMatrix(matrix, 'assignments',
+    (row, where) => validateAssignmentRow(row, { where }),
+    (where, key) => `${where}: unknown persona key ${JSON.stringify(key)}; canonical keys are ${PERSONA_KEYS.join(', ')}`);
 }
 
 // Advisory rows are recommendations for a session the squad cannot actuate, so
@@ -239,14 +206,10 @@ function validateAdvisory(advisory, { where = 'advisory', harness } = {}) {
       for (const field of Object.keys(entry)) {
         if (!ADVISORY_ENTRY_FIELDS.has(field)) errors.push(fieldError(`${where}.${role}.${tier}`, field));
       }
-      const model = entry.model;
-      if (typeof model !== 'string' || model.trim() === '') {
-        errors.push(`${where}.${role}.${tier}.model: value must be a non-empty exact model identifier, got ${JSON.stringify(model)}`);
-      } else if (isForbiddenAssignment(model)) {
-        errors.push(`${where}.${role}.${tier}.model: ${JSON.stringify(model)} is not an exact model identifier (auto/inherit are banned)`);
-      }
-      if (!Object.hasOwn(entry, 'reasoning_effort') || !cap.reasoning_effort.has(entry.reasoning_effort)) {
-        errors.push(`${where}.${role}.${tier}.reasoning_effort must be one of ${[...cap.reasoning_effort].join(', ')} ${forHarness}`);
+      const error = exactModelError(entry.model, `${where}.${role}.${tier}.model`);
+      if (error) errors.push(error);
+      if (!Object.hasOwn(entry, 'reasoning_effort') || !cap.reasoning_effort.includes(entry.reasoning_effort)) {
+        errors.push(`${where}.${role}.${tier}.reasoning_effort must be one of ${cap.reasoning_effort.join(', ')} ${forHarness}`);
       }
     }
     for (const key of Object.keys(row)) {
@@ -431,18 +394,6 @@ function automaticDispatchSetting() {
   return { reasoning_effort: 'auto', context_tier: 'auto' };
 }
 
-function dispatchSettingFor(profile, tier) {
-  const settings = isPlainObject(profile)
-    && Object.hasOwn(profile, 'dispatch_settings')
-    && isPlainObject(profile.dispatch_settings)
-    ? profile.dispatch_settings
-    : undefined;
-  const setting = settings && Object.hasOwn(settings, tier) ? settings[tier] : undefined;
-  return isPlainObject(setting)
-    ? { reasoning_effort: setting.reasoning_effort, context_tier: setting.context_tier }
-    : automaticDispatchSetting();
-}
-
 function effectiveDispatchSettings(profile) {
   return Object.fromEntries(PERSONA_KEYS.map((persona) => [
     persona,
@@ -588,41 +539,31 @@ function removeProfile(config, harness, nowIso = new Date().toISOString()) {
 // The single boundary where a stored profile becomes a matrix. Callers past this
 // point never check a schema version, because there is only one shape past here.
 function effectiveProfile({ workspaceConfig, globalConfig, harness }) {
-  const ws = ownHarnessProfile(workspaceConfig, harness);
-  if (ws) {
-    return {
-      scope: 'workspace',
-      schema_version: workspaceConfig.schema_version,
-      profile: normalizeProfileToMatrix(ws, workspaceConfig.schema_version),
-    };
-  }
-  const glob = ownHarnessProfile(globalConfig, harness);
-  if (glob) {
-    return {
-      scope: 'global',
-      schema_version: globalConfig.schema_version,
-      profile: normalizeProfileToMatrix(glob, globalConfig.schema_version),
-    };
+  for (const [scope, config] of [['workspace', workspaceConfig], ['global', globalConfig]]) {
+    const profile = ownHarnessProfile(config, harness);
+    if (profile) {
+      return { scope, schema_version: config.schema_version, profile: normalizeProfileToMatrix(profile, config.schema_version) };
+    }
   }
   return null;
+}
+
+function invalidCoordinate(label, value, keys) {
+  return {
+    ok: false,
+    code: EXIT.TIER,
+    message: `Invalid ${label} ${JSON.stringify(value)}. Canonical keys: ${keys.join(', ')}.`,
+  };
 }
 
 function resolve({ workspaceConfig, globalConfig, harness, tier, persona }) {
   // Both caller-supplied routing coordinates are checked before any file state,
   // so bad input never reports as a configuration problem.
   if (!TIER_KEYS.includes(tier)) {
-    return {
-      ok: false,
-      code: EXIT.TIER,
-      message: `Invalid tier ${JSON.stringify(tier)}. Canonical keys: ${TIER_KEYS.join(', ')}.`,
-    };
+    return invalidCoordinate('tier', tier, TIER_KEYS);
   }
   if (persona !== undefined && !PERSONA_KEYS.includes(persona)) {
-    return {
-      ok: false,
-      code: EXIT.TIER,
-      message: `Invalid persona ${JSON.stringify(persona)}. Canonical keys: ${PERSONA_KEYS.join(', ')}.`,
-    };
+    return invalidCoordinate('persona', persona, PERSONA_KEYS);
   }
   if (!workspaceConfig && !globalConfig) {
     return {
@@ -663,11 +604,7 @@ function resolve({ workspaceConfig, globalConfig, harness, tier, persona }) {
 // engine boundary rather than only in prose.
 function resolveAdvisory({ workspaceConfig, globalConfig, harness, tier, role = ADVISORY_KEYS[0] }) {
   if (!TIER_KEYS.includes(tier)) {
-    return {
-      ok: false,
-      code: EXIT.TIER,
-      message: `Invalid tier ${JSON.stringify(tier)}. Canonical keys: ${TIER_KEYS.join(', ')}.`,
-    };
+    return invalidCoordinate('tier', tier, TIER_KEYS);
   }
   const hit = effectiveProfile({ workspaceConfig, globalConfig, harness });
   const advisory = hit && isPlainObject(hit.profile.advisory) ? hit.profile.advisory : undefined;
@@ -735,33 +672,26 @@ function atomicWriteJson(file, obj) {
   }
 }
 
+function configReadError(result) {
+  if (result.status === 'io_error') {
+    return { code: EXIT.IO, message: `I/O failure reading configuration: ${result.message}` };
+  }
+  if (result.status === 'corrupt') {
+    return { code: EXIT.CONFIG, message: `Corrupt configuration: ${result.message} ${CONFIGURE_HINT}` };
+  }
+}
+
 function resolveEffectiveProfile({ workspaceRoot, harness, tier, persona, env, homedir } = {}) {
   const paths = configPaths({ workspaceRoot, env, homedir });
-  const wsRes = paths.workspace ? readConfigFile(paths.workspace) : { status: 'missing' };
-  if (wsRes.status === 'io_error') {
-    const message = `I/O failure reading configuration: ${wsRes.message}`;
-    return { ok: false, code: EXIT.IO, message, errors: [message] };
+  const configs = {};
+  for (const [scope, file] of Object.entries(paths)) {
+    if (!file) continue;
+    const result = readConfigFile(file);
+    const error = configReadError(result);
+    if (error) return { ok: false, ...error, errors: [error.message] };
+    configs[`${scope}Config`] = result.config;
   }
-  if (wsRes.status === 'corrupt') {
-    const message = `Corrupt configuration: ${wsRes.message} ${CONFIGURE_HINT}`;
-    return { ok: false, code: EXIT.CONFIG, message, errors: [message] };
-  }
-  const globalRes = readConfigFile(paths.global);
-  if (globalRes.status === 'io_error') {
-    const message = `I/O failure reading configuration: ${globalRes.message}`;
-    return { ok: false, code: EXIT.IO, message, errors: [message] };
-  }
-  if (globalRes.status === 'corrupt') {
-    const message = `Corrupt configuration: ${globalRes.message} ${CONFIGURE_HINT}`;
-    return { ok: false, code: EXIT.CONFIG, message, errors: [message] };
-  }
-  const res = resolve({
-    workspaceConfig: wsRes.status === 'ok' ? wsRes.config : null,
-    globalConfig: globalRes.status === 'ok' ? globalRes.config : null,
-    harness,
-    tier,
-    persona,
-  });
+  const res = resolve({ ...configs, harness, tier, persona });
   if (!res.ok) {
     return { ...res, errors: [res.message] };
   }
@@ -834,8 +764,8 @@ function readProposal(file) {
 // Reads one config file for CLI use, mapping read problems to exit codes.
 function readOrFail(file) {
   const res = readConfigFile(file);
-  if (res.status === 'io_error') fail(EXIT.IO, `I/O failure reading configuration: ${res.message}`);
-  if (res.status === 'corrupt') fail(EXIT.CONFIG, `Corrupt configuration: ${res.message} ${CONFIGURE_HINT}`);
+  const error = configReadError(res);
+  if (error) fail(error.code, error.message);
   return res.status === 'ok' ? res.config : null;
 }
 
@@ -849,22 +779,29 @@ function scopeFile(flags, paths) {
   return flags.scope === 'workspace' ? paths.workspace : paths.global;
 }
 
-function cmdValidateProfile(flags) {
-  require_(flags, ['input', 'harness']);
+function readValidatedProposal(flags) {
   const proposal = readProposal(flags.input);
   const res = validateProfile(proposal, { harness: flags.harness });
   if (!res.ok) fail(EXIT.CONFIG, `Invalid profile for ${flags.harness}: ${res.errors.join('; ')}`);
+  return proposal;
+}
+
+function profileEditInputs(flags) {
+  require_(flags, ['input', 'scope', 'harness']);
+  const paths = configPaths({ workspaceRoot: flags['workspace-root'] });
+  const target = scopeFile(flags, paths);
+  return { paths, target, proposal: readValidatedProposal(flags) };
+}
+
+function cmdValidateProfile(flags) {
+  require_(flags, ['input', 'harness']);
+  readValidatedProposal(flags);
   emit({ ok: true, harness: flags.harness });
   process.exit(EXIT.OK);
 }
 
 function cmdDiffProfile(flags) {
-  require_(flags, ['input', 'scope', 'harness']);
-  const paths = configPaths({ workspaceRoot: flags['workspace-root'] });
-  const target = scopeFile(flags, paths);
-  const proposal = readProposal(flags.input);
-  const check = validateProfile(proposal, { harness: flags.harness });
-  if (!check.ok) fail(EXIT.CONFIG, `Invalid profile for ${flags.harness}: ${check.errors.join('; ')}`);
+  const { paths, target, proposal } = profileEditInputs(flags);
 
   const targetCfg = readOrFail(target);
   const wsCfg = paths.workspace && paths.workspace !== target ? readOrFail(paths.workspace) : null;
@@ -891,12 +828,7 @@ function cmdDiffProfile(flags) {
 }
 
 function cmdUpsertProfile(flags) {
-  require_(flags, ['input', 'scope', 'harness']);
-  const paths = configPaths({ workspaceRoot: flags['workspace-root'] });
-  const target = scopeFile(flags, paths);
-  const proposal = readProposal(flags.input);
-  const check = validateProfile(proposal, { harness: flags.harness });
-  if (!check.ok) fail(EXIT.CONFIG, `Invalid profile for ${flags.harness}: ${check.errors.join('; ')}`);
+  const { paths, target, proposal } = profileEditInputs(flags);
 
   const existing = readOrFail(target);
   const workspaceConfig = flags.scope === 'global' && paths.workspace
@@ -969,18 +901,11 @@ function cmdRemoveProfile(flags) {
   process.exit(EXIT.OK);
 }
 
-function cmdResolve(flags) {
-  // --persona is required: routing is a (persona, tier) coordinate, and choosing
-  // a row on the caller's behalf would be the silent mis-route this schema
-  // exists to prevent. An orchestrator composed before this change fails loudly
-  // here rather than dispatching every persona on one profile.
-  require_(flags, ['harness', 'tier', 'persona']);
+function resolveFromFlags(flags, resolveProfile) {
   const paths = configPaths({ workspaceRoot: flags['workspace-root'] });
-  const workspaceConfig = paths.workspace ? readOrFail(paths.workspace) : null;
-  const globalConfig = readOrFail(paths.global);
-  const res = resolve({
-    workspaceConfig,
-    globalConfig,
+  const res = resolveProfile({
+    workspaceConfig: paths.workspace ? readOrFail(paths.workspace) : null,
+    globalConfig: readOrFail(paths.global),
     harness: flags.harness,
     tier: flags.tier,
     persona: flags.persona,
@@ -990,15 +915,18 @@ function cmdResolve(flags) {
   process.exit(EXIT.OK);
 }
 
+function cmdResolve(flags) {
+  // --persona is required: routing is a (persona, tier) coordinate, and choosing
+  // a row on the caller's behalf would be the silent mis-route this schema
+  // exists to prevent. An orchestrator composed before this change fails loudly
+  // here rather than dispatching every persona on one profile.
+  require_(flags, ['harness', 'tier', 'persona']);
+  resolveFromFlags(flags, resolve);
+}
+
 function cmdResolveAdvisory(flags) {
   require_(flags, ['harness', 'tier']);
-  const paths = configPaths({ workspaceRoot: flags['workspace-root'] });
-  const workspaceConfig = paths.workspace ? readOrFail(paths.workspace) : null;
-  const globalConfig = readOrFail(paths.global);
-  const res = resolveAdvisory({ workspaceConfig, globalConfig, harness: flags.harness, tier: flags.tier });
-  if (!res.ok) fail(res.code, res.message);
-  emit(res);
-  process.exit(EXIT.OK);
+  resolveFromFlags(flags, resolveAdvisory);
 }
 
 const COMMANDS = {

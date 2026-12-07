@@ -152,6 +152,37 @@ test('rejects artifact symlinks that resolve outside the project root', (t) => {
   assert.deepEqual(error(result, 'EXTERNAL_ARTIFACT_PATHS').artifacts, ['context']);
 });
 
+test('only contained regular artifact files may supply gate evidence and inputs', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), '10x-squad-gate-containment-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { projectDirectory, state } = makeProject(root, 'verified-project');
+  const spec = path.join(projectDirectory, 'spec.md');
+  const outside = path.join(root, 'outside.md');
+  fs.copyFileSync(spec, outside);
+  const gate = path.join(projectDirectory, 'gate-plan.json');
+  if (!symlinkOrSkip(t, spec, path.join(projectDirectory, 'contained-spec.md'))) return;
+  if (!symlinkOrSkip(t, gate, path.join(projectDirectory, 'contained-gate.json'))) return;
+  if (!symlinkOrSkip(t, outside, path.join(projectDirectory, 'external-spec.md'))) return;
+  state.artifacts.spec = 'contained-spec.md';
+  state.artifacts.gate_plan = 'contained-gate.json';
+  assert.deepEqual(projectState.validateProjectState(projectDirectory, state).errors, []);
+
+  fs.mkdirSync(path.join(projectDirectory, 'directory.md'));
+  const read = t.mock.method(fs, 'readFileSync');
+  for (const [filename, code] of [
+    ['external-spec.md', 'EXTERNAL_ARTIFACT_PATHS'],
+    ['../outside.md', 'UNSAFE_ARTIFACT_PATHS'],
+    ['not-found.md', 'MISSING_ARTIFACTS'],
+    ['directory.md', 'NON_FILE_ARTIFACT_PATHS'],
+  ]) {
+    read.mock.resetCalls();
+    state.artifacts.spec = filename;
+    const result = projectState.validateProjectState(projectDirectory, state);
+    assert.deepEqual(result.errors, [{ code, artifacts: ['spec'] }, { code: 'INVALID_GATE_ARTIFACTS', artifacts: ['gate_plan'] }]);
+    assert.deepEqual(read.mock.calls.map(({ arguments: [file] }) => file), [fs.realpathSync(gate)]);
+  }
+});
+
 test('requires successful gate artifacts for phases that depend on them', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), '10x-squad-gate-state-'));
   const { projectDirectory } = makeProject(root, 'gate-project', { phase: 'REVIEW' });
@@ -497,6 +528,37 @@ test('control CLI validates state and writes a generated registry', () => {
   const validation = spawnSync(process.execPath, [controlPath, 'validate-project', '--project', projectDirectory], {
     cwd: workspace,
     encoding: 'utf8',
+  });
+
+  test('generate-registry loads once, emits the same mixed records, and syncs the managed dashboard', (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), '10x-squad-registry-load-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const previousXdg = process.env.XDG_CONFIG_HOME;
+    process.env.XDG_CONFIG_HOME = root;
+    t.after(() => {
+      if (previousXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = previousXdg;
+    });
+    const projectsRoot = path.join(root, 'projects');
+    const { projectDirectory } = makeProject(projectsRoot, 'managed');
+    fs.mkdirSync(path.join(projectsRoot, 'legacy'));
+    const unmanaged = path.join(projectsRoot, 'unmanaged');
+    fs.mkdirSync(unmanaged);
+    const existing = '| Legacy | lite | COMPLETE | [projects/legacy/](projects/legacy/) | 2026-07-01 |\n';
+    const output = path.join(root, 'PROJECTS.md');
+    fs.writeFileSync(output, existing);
+    const expected = generateRegistry(projectsRoot, existing);
+    const stat = t.mock.method(fs, 'statSync');
+    const log = t.mock.method(console, 'log', () => {});
+    const command = require(controlPath).main;
+    assert.equal(command(['node', controlPath, 'generate-registry', '--projects-root', projectsRoot, '--output', output]), 0);
+    assert.equal(stat.mock.calls.filter(({ arguments: [file] }) => file === unmanaged).length, 1);
+    assert.deepEqual(log.mock.calls.map(({ arguments: [line] }) => JSON.parse(line)), [{ ok: true, projects: 3, output }]);
+    assert.equal(fs.readFileSync(output, 'utf8'), expected);
+    assert.match(fs.readFileSync(path.join(projectDirectory, 'dashboard.html'), 'utf8'), /Workflow Monitor/);
+    assert.match(fs.readFileSync(path.join(projectDirectory, 'board-state.js'), 'utf8'), /__10X_BOARD_UPDATE/);
+    assert.equal(fs.existsSync(path.join(projectsRoot, 'legacy', 'dashboard.html')), false);
+    assert.equal(fs.existsSync(path.join(unmanaged, 'dashboard.html')), false);
   });
   assert.equal(validation.status, 0, validation.stderr || validation.stdout);
   assert.equal(JSON.parse(validation.stdout).ok, true);

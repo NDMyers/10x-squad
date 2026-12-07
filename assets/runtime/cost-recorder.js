@@ -318,14 +318,17 @@ function renderCostMarkdown(summary, { title, source, since } = {}) {
   return `${lines.join('\n')}\n`;
 }
 
-function resolveEventsPath({ eventsPath, sessionId, env = process.env, homeDir = os.homedir() } = {}) {
+function sessionStateRoot({ env = process.env, homeDir = os.homedir() } = {}) {
+  return env.COPILOT_HOME
+    ? path.join(env.COPILOT_HOME, 'session-state')
+    : path.join(homeDir, '.copilot', 'session-state');
+}
+
+function resolveEventsPath({ eventsPath, sessionId, env = process.env, homeDir } = {}) {
   if (eventsPath) return { path: path.resolve(eventsPath), sessionId: sessionId || null };
   const id = sessionId || env.COPILOT_AGENT_SESSION_ID;
   if (!id) return null;
-  const stateRoot = env.COPILOT_HOME
-    ? path.join(env.COPILOT_HOME, 'session-state')
-    : path.join(homeDir, '.copilot', 'session-state');
-  return { path: path.join(stateRoot, id, 'events.jsonl'), sessionId: id };
+  return { path: path.join(sessionStateRoot({ env, homeDir }), id, 'events.jsonl'), sessionId: id };
 }
 
 function recordCost({ projectDirectory, eventsPath, sessionId, since, overwrite = false, env, homeDir } = {}) {
@@ -404,5 +407,6 @@ module.exports = {
   recordCost,
   renderCostMarkdown,
   resolveEventsPath,
+  sessionStateRoot,
   summarizeUsageEvents,
 };

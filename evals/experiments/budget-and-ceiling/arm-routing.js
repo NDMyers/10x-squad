@@ -11,6 +11,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { parseFlagPairs } = require('../../cli-args');
 
 const configModulePath = path.join(
   __dirname, '..', '..', '..', 'assets', 'skills', '10x-squad-configure-tiers', 'scripts', 'model-tier-config.js'
@@ -66,20 +67,9 @@ function buildArmConfig(base, { harness = 'copilot-cli', linusContextTier }) {
   return config;
 }
 
-function parseArgs(args) {
-  const options = {};
-  for (let index = 0; index < args.length; index += 2) {
-    const key = args[index];
-    const value = args[index + 1];
-    if (!key?.startsWith('--') || value === undefined) throw new Error('options must be --name value pairs');
-    options[key.slice(2)] = value;
-  }
-  return options;
-}
-
 function main(argv) {
   try {
-    const options = parseArgs(argv.slice(2));
+    const options = parseFlagPairs(argv.slice(2));
     if (!options.base || !options.out || !options['linus-context-tier']) {
       throw new Error('usage: arm-routing.js --base FILE --out FILE --linus-context-tier default|long_context|auto [--harness NAME]');
     }

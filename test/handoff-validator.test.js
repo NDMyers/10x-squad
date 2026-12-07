@@ -43,6 +43,45 @@ function error(result, code) {
   return result.errors.find((entry) => entry.code === code);
 }
 
+test('fence filtering retains raw CRLF digests and relative diagnostic line numbers', () => {
+  const withExamples = [
+    '## Changelist',
+    '~~~~markdown',
+    '- `example.js` (AC99) — Ignore.',
+    '## Observed',
+    '~~~~',
+    '- `lib/example.js` (AC1, AC2 ← D1, D2) — Implemented.',
+    '- malformed',
+    '## Observed',
+    '- (Q1) OBSERVED — Checked.',
+    '- (Q1) MISSING — Not a supported status.',
+  ].join('\r\n');
+  const specWithObservation = `${spec}\n## Experience Criteria\n1. (Q1) Good behavior.`.replaceAll('\n', '\r\n');
+  const result = validateHandoff({ brief, spec: specWithObservation, build: withExamples });
+  assert.deepEqual(result.input_hashes, { brief: digestText(brief), spec: digestText(specWithObservation), build: digestText(withExamples) });
+  assert.deepEqual(result.errors, [
+    { code: 'MALFORMED_CHANGELIST_ENTRIES', lines: [6] },
+    { code: 'MALFORMED_OBSERVED_ENTRIES', lines: [2] },
+  ]);
+  assert.deepEqual(result.observation, { declared: true, observed: ['Q1'], not_observed: [], unreported: ['AC1', 'AC2'] });
+});
+
+test('handoff CLI keeps its distinct missing, unknown, and pathless option diagnostics', (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), '10x-handoff-options-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  for (const [args, message] of [
+    [[], 'validate-handoff requires --spec'],
+    [['--unknown', 'file.md'], 'Unknown option: --unknown'],
+    [['--brief', '--spec', 'spec.md'], '--brief requires a path'],
+  ]) {
+    const result = spawnSync(process.execPath, [cliPath, 'validate-handoff', ...args], { cwd, encoding: 'utf8' });
+    assert.equal(result.status, 2);
+    assert.equal(result.stderr.trimEnd(), `10x-squad validate-handoff failed: ${message}`);
+    assert.equal(result.stdout, '');
+  }
+  assert.deepEqual(fs.readdirSync(cwd), []);
+});
+
 test('validates a complete brief to spec to build trace chain', () => {
   const result = validateHandoff({ brief, spec, build });
 

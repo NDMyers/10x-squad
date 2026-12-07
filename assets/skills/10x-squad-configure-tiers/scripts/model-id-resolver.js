@@ -3,33 +3,19 @@
 
 const fs = require('node:fs');
 
-const CONSTANTS = require('./routing-constants.js');
-
-const AUTO_REASON = 'squad invariant: Auto banned';
-const INHERIT_REASON = 'inherit is not an executable model identifier';
-const AUTO = /^auto(?:\s*\([^)]*\))?$/iu;
-const INHERIT = /^inherit(?:\s*\([^)]*\))?$/iu;
 const {
   TIER_KEYS,
   PERSONA_KEYS,
   ROLE_LANES,
   ADVISORY_KEYS,
-  HARNESS_DISPATCH_CAPABILITIES,
-  DEFAULT_DISPATCH_CAPABILITY,
-} = CONSTANTS;
+  dispatchCapability,
+  isPlainObject,
+} = require('./routing-constants.js');
 
-function dispatchCapability(harness) {
-  // Object.hasOwn, not a bare lookup: a harness literally named "__proto__" (or
-  // another inherited key) must fall through to the default, not resolve to
-  // Object.prototype.
-  return typeof harness === 'string' && Object.hasOwn(HARNESS_DISPATCH_CAPABILITIES, harness)
-    ? HARNESS_DISPATCH_CAPABILITIES[harness]
-    : DEFAULT_DISPATCH_CAPABILITY;
-}
-
-function isPlainObject(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
+const AUTO_REASON = 'squad invariant: Auto banned';
+const INHERIT_REASON = 'inherit is not an executable model identifier';
+const AUTO = /^auto(?:\s*\([^)]*\))?$/iu;
+const INHERIT = /^inherit(?:\s*\([^)]*\))?$/iu;
 
 function forbiddenReason(value) {
   if (typeof value !== 'string') {
@@ -75,7 +61,7 @@ function prepareCatalog(catalog, harness) {
   if (!Array.isArray(catalog.models)) {
     throw new TypeError('catalog models must be an array');
   }
-  const hasExcluded = Object.prototype.hasOwnProperty.call(catalog, 'excluded');
+  const hasExcluded = Object.hasOwn(catalog, 'excluded');
   if (hasExcluded && !Array.isArray(catalog.excluded)) {
     throw new TypeError('catalog excluded must be an array');
   }
@@ -145,10 +131,6 @@ function matchingSignature(value) {
     .trim();
 }
 
-function hasOwn(object, key) {
-  return Object.prototype.hasOwnProperty.call(object, key);
-}
-
 // Persona-major is the schema-3 shape; a tier-major row is the legacy shape and
 // broadcasts to every persona, exactly as versions 1 and 2 have always resolved.
 // Detection is by key space, which is unambiguous because persona and tier keys
@@ -159,10 +141,19 @@ function isPersonaMajor(object) {
   return keys.length > 0 && keys.every((key) => PERSONA_KEYS.includes(key));
 }
 
+function hasExactOwnKeys(object, keys) {
+  return Object.keys(object).length === keys.length && keys.every((key) => Object.hasOwn(object, key));
+}
+
 function requireCompletePersonaKeys(object, what) {
-  const keys = Object.keys(object);
-  if (keys.length !== PERSONA_KEYS.length || PERSONA_KEYS.some((persona) => !hasOwn(object, persona))) {
+  if (!hasExactOwnKeys(object, PERSONA_KEYS)) {
     throw new Error(`${what} must contain exactly the six canonical persona keys`);
+  }
+}
+
+function requireCompleteTierKeys(object, what) {
+  if (!hasExactOwnKeys(object, TIER_KEYS)) {
+    throw new Error(`${what} must contain exactly the five canonical tier keys`);
   }
 }
 
@@ -182,15 +173,7 @@ function uniqueModelIds(assignments) {
     }
     return [...ids];
   }
-  const keys = Object.keys(assignments);
-  if (
-    keys.length !== TIER_KEYS.length
-    || TIER_KEYS.some(
-      (tier) => !Object.prototype.hasOwnProperty.call(assignments, tier)
-    )
-  ) {
-    throw new Error('assignments must contain exactly the five canonical tier keys');
-  }
+  requireCompleteTierKeys(assignments, 'assignments');
   const values = Object.values(assignments);
   if (values.some((value) => typeof value !== 'string' || value.trim() === '')) {
     throw new Error('assignments must contain non-empty strings');
@@ -205,13 +188,7 @@ function resolvedAssignmentRow(selections, prepared, labelFor) {
   if (!isPlainObject(selections)) {
     throw new Error('selections must be an object');
   }
-  const keys = Object.keys(selections);
-  if (
-    keys.length !== TIER_KEYS.length
-    || TIER_KEYS.some((tier) => !hasOwn(selections, tier))
-  ) {
-    throw new Error('selections must contain exactly the five canonical tier keys');
-  }
+  requireCompleteTierKeys(selections, 'selections');
 
   const assignments = {};
   for (const tier of TIER_KEYS) {
@@ -261,15 +238,7 @@ function resolvedDispatchSettingsRow(selections, harness, labelFor) {
   }
   const cap = dispatchCapability(harness);
   const forHarness = `for harness ${JSON.stringify(harness ?? 'unknown')}`;
-  const keys = Object.keys(selections);
-  if (
-    keys.length !== TIER_KEYS.length
-    || TIER_KEYS.some(
-      (tier) => !Object.prototype.hasOwnProperty.call(selections, tier)
-    )
-  ) {
-    throw new Error('selections must contain exactly the five canonical tier keys');
-  }
+  requireCompleteTierKeys(selections, 'selections');
 
   const dispatchSettings = {};
   for (const tier of TIER_KEYS) {
@@ -278,14 +247,8 @@ function resolvedDispatchSettingsRow(selections, harness, labelFor) {
     if (!isPlainObject(selection)) {
       throw new Error(`selection for ${label} is unresolved`);
     }
-    const reasoningEffort = Object.prototype.hasOwnProperty.call(
-      selection,
-      'reasoning_effort'
-    ) ? selection.reasoning_effort : 'auto';
-    const contextTier = Object.prototype.hasOwnProperty.call(
-      selection,
-      'context_tier'
-    ) ? selection.context_tier : 'auto';
+    const reasoningEffort = Object.hasOwn(selection, 'reasoning_effort') ? selection.reasoning_effort : 'auto';
+    const contextTier = Object.hasOwn(selection, 'context_tier') ? selection.context_tier : 'auto';
     if (!cap.reasoning_effort.includes(reasoningEffort)) {
       throw new Error(
         `selection for ${label} reasoning_effort must be one of ${cap.reasoning_effort.join(', ')} ${forHarness}`
@@ -378,7 +341,7 @@ function dispatchArgumentsMatch(actual, expected) {
   const expectedKeys = Object.keys(expected);
   return actualKeys.length === expectedKeys.length
     && expectedKeys.every(
-      (key) => Object.prototype.hasOwnProperty.call(actual, key)
+      (key) => Object.hasOwn(actual, key)
         && actual[key] === expected[key]
     );
 }
@@ -404,7 +367,7 @@ function buildResolvedProfile(request) {
   const modelChecks = new Map();
 
   for (const target of verificationTargets) {
-    if (!Object.prototype.hasOwnProperty.call(request.probes, target.id)) {
+    if (!Object.hasOwn(request.probes, target.id)) {
       throw new Error(`missing probe for ${target.id}`);
     }
     const probe = request.probes[target.id];
@@ -448,7 +411,7 @@ function buildResolvedProfile(request) {
         checked_at: probe.checked_at,
       };
     } else {
-      if (Object.prototype.hasOwnProperty.call(probe, 'executed_model')) {
+      if (Object.hasOwn(probe, 'executed_model')) {
         throw new Error(
           `unobservable probe must not supply executed_model for ${target.id}`
         );
@@ -503,10 +466,10 @@ function expansionCell(spec, where) {
   }
   const cell = {
     resolution: spec.model,
-    reasoning_effort: hasOwn(spec, 'reasoning_effort') && spec.reasoning_effort !== undefined
+    reasoning_effort: Object.hasOwn(spec, 'reasoning_effort') && spec.reasoning_effort !== undefined
       ? spec.reasoning_effort
       : 'auto',
-    context_tier: hasOwn(spec, 'context_tier') && spec.context_tier !== undefined
+    context_tier: Object.hasOwn(spec, 'context_tier') && spec.context_tier !== undefined
       ? spec.context_tier
       : 'auto',
   };
@@ -517,17 +480,14 @@ function expansionCell(spec, where) {
 }
 
 function tierCurve(spec, field, where) {
-  if (!hasOwn(spec, field)) {
+  if (!Object.hasOwn(spec, field)) {
     return Object.fromEntries(TIER_KEYS.map((tier) => [tier, 'auto']));
   }
   const curve = spec[field];
   if (!isPlainObject(curve)) {
     throw new Error(`${where}.${field} must be an object`);
   }
-  const keys = Object.keys(curve);
-  if (keys.length !== TIER_KEYS.length || TIER_KEYS.some((tier) => !hasOwn(curve, tier))) {
-    throw new Error(`${where}.${field} must contain exactly the five canonical tier keys`);
-  }
+  requireCompleteTierKeys(curve, `${where}.${field}`);
   return curve;
 }
 
@@ -551,7 +511,7 @@ function expandRoleLanesPlan(plan) {
   }
   const laneNames = Object.keys(ROLE_LANES);
   for (const lane of laneNames) {
-    if (!hasOwn(lanes, lane)) {
+    if (!Object.hasOwn(lanes, lane)) {
       throw new Error(`plan.lanes: missing lane ${JSON.stringify(lane)}`);
     }
   }
@@ -586,10 +546,7 @@ function expandPerTierPlan(plan) {
   if (!isPlainObject(tiers)) {
     throw new Error('plan.tiers must be an object');
   }
-  const keys = Object.keys(tiers);
-  if (keys.length !== TIER_KEYS.length || TIER_KEYS.some((tier) => !hasOwn(tiers, tier))) {
-    throw new Error('plan.tiers must contain exactly the five canonical tier keys');
-  }
+  requireCompleteTierKeys(tiers, 'plan.tiers');
   const row = Object.fromEntries(
     TIER_KEYS.map((tier) => [tier, expansionCell(tiers[tier], `plan.tiers.${tier}`)])
   );
@@ -607,10 +564,7 @@ function expandMatrixPlan(plan) {
     if (!isPlainObject(row)) {
       throw new Error(`plan.cells.${persona} must be an object`);
     }
-    const keys = Object.keys(row);
-    if (keys.length !== TIER_KEYS.length || TIER_KEYS.some((tier) => !hasOwn(row, tier))) {
-      throw new Error(`plan.cells.${persona} must contain exactly the five canonical tier keys`);
-    }
+    requireCompleteTierKeys(row, `plan.cells.${persona}`);
     return Object.fromEntries(
       TIER_KEYS.map((tier) => [tier, expansionCell(row[tier], `plan.cells.${persona}.${tier}`)])
     );
@@ -632,7 +586,7 @@ function expandSelections(request) {
   if (!isPlainObject(plan)) {
     throw new Error('plan must be an object');
   }
-  if (typeof plan.mode !== 'string' || !hasOwn(EXPANSION_MODES, plan.mode)) {
+  if (typeof plan.mode !== 'string' || !Object.hasOwn(EXPANSION_MODES, plan.mode)) {
     throw new Error(`plan.mode must be one of ${Object.keys(EXPANSION_MODES).join(', ')}`);
   }
 
@@ -640,10 +594,10 @@ function expandSelections(request) {
   requireCompletePersonaKeys(selections, 'selections');
 
   const session = { harness: request.harness, catalog: request.catalog, selections };
-  if (hasOwn(request, 'parent_catalog')) {
+  if (Object.hasOwn(request, 'parent_catalog')) {
     session.parent_catalog = request.parent_catalog;
   }
-  if (hasOwn(request, 'advisory')) {
+  if (Object.hasOwn(request, 'advisory')) {
     session.advisory = request.advisory;
   }
   return session;
@@ -659,14 +613,14 @@ function expandSelections(request) {
 // parent-only model — and it is never probed, because probing means dispatching
 // a child.
 function resolvedAdvisory(request) {
-  if (!hasOwn(request, 'advisory') || request.advisory === undefined) {
+  if (!Object.hasOwn(request, 'advisory') || request.advisory === undefined) {
     return undefined;
   }
   const advisory = request.advisory;
   if (!isPlainObject(advisory)) {
     throw new Error('advisory must be an object keyed by advisory role');
   }
-  if (!hasOwn(request, 'parent_catalog')) {
+  if (!Object.hasOwn(request, 'parent_catalog')) {
     throw new Error('advisory requires parent_catalog: a parent model is not resolvable against the spawn catalog');
   }
   const prepared = prepareCatalog(request.parent_catalog, request.harness);
@@ -681,17 +635,14 @@ function resolvedAdvisory(request) {
 
   const out = {};
   for (const role of ADVISORY_KEYS) {
-    if (!hasOwn(advisory, role)) {
+    if (!Object.hasOwn(advisory, role)) {
       throw new Error(`advisory: missing role ${JSON.stringify(role)}`);
     }
     const row = advisory[role];
     if (!isPlainObject(row)) {
       throw new Error(`advisory.${role} must be an object`);
     }
-    const keys = Object.keys(row);
-    if (keys.length !== TIER_KEYS.length || TIER_KEYS.some((tier) => !hasOwn(row, tier))) {
-      throw new Error(`advisory.${role} must contain exactly the five canonical tier keys`);
-    }
+    requireCompleteTierKeys(row, `advisory.${role}`);
     out[role] = {};
     for (const tier of TIER_KEYS) {
       const entry = row[tier];
@@ -706,7 +657,7 @@ function resolvedAdvisory(request) {
       if (typeof resolution.candidate !== 'string' || !prepared.models.includes(resolution.candidate)) {
         throw new Error(`${label} is not in the active harness parent catalog`);
       }
-      const effort = hasOwn(entry, 'reasoning_effort') ? entry.reasoning_effort : 'auto';
+      const effort = Object.hasOwn(entry, 'reasoning_effort') ? entry.reasoning_effort : 'auto';
       if (!cap.reasoning_effort.includes(effort)) {
         throw new Error(`${label} reasoning_effort must be one of ${cap.reasoning_effort.join(', ')} ${forHarness}`);
       }
@@ -813,7 +764,7 @@ function main(argv) {
   }
 
   try {
-    const handler = Object.prototype.hasOwnProperty.call(COMMANDS, argv[0])
+    const handler = Object.hasOwn(COMMANDS, argv[0])
       ? COMMANDS[argv[0]]
       : null;
     if (!handler) {

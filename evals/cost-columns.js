@@ -3,9 +3,9 @@
 'use strict';
 
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
-const { summarizeUsageEvents } = require('../assets/runtime/cost-recorder.js');
+const { sessionStateRoot, summarizeUsageEvents } = require('../assets/runtime/cost-recorder.js');
+const { parseFlagPairs } = require('./cli-args');
 
 const USAGE_MARKER = '"type":"session.usage_record"';
 const EMPTY = {
@@ -63,12 +63,6 @@ function sessionIdFromEvents(filePath) {
     } catch {}
   }
   return null;
-}
-
-function sessionStateRoot({ env = process.env, homeDir = os.homedir() } = {}) {
-  return env.COPILOT_HOME
-    ? path.join(env.COPILOT_HOME, 'session-state')
-    : path.join(homeDir, '.copilot', 'session-state');
 }
 
 function readFirstLine(filePath) {
@@ -160,22 +154,9 @@ function costColumns(options = {}) {
   };
 }
 
-function parseArgs(args) {
-  const options = {};
-  for (let index = 0; index < args.length; index += 2) {
-    const key = args[index];
-    const value = args[index + 1];
-    if (!key?.startsWith('--') || value === undefined) {
-      throw new Error('options must be --name value pairs');
-    }
-    options[key.slice(2)] = value;
-  }
-  return options;
-}
-
 function main(argv) {
   try {
-    const raw = parseArgs(argv.slice(2));
+    const raw = parseFlagPairs(argv.slice(2));
     const result = costColumns({
       events: raw.events,
       workdir: raw.workdir,

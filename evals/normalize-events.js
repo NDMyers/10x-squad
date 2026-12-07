@@ -3,6 +3,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const { parseFlagPairs } = require('./cli-args');
 
 function sumUsage(events, keys) {
   const values = events
@@ -160,27 +161,12 @@ function parseJsonLines(raw) {
   return { events, errors };
 }
 
-function parseOptions(args) {
-  const options = {};
-  for (let index = 0; index < args.length; index += 2) {
-    const key = args[index];
-    const value = args[index + 1];
-    if (!key?.startsWith('--') || value === undefined) {
-      throw new Error('options must be --name value pairs');
-    }
-    options[key.slice(2)] = value;
-  }
-  for (const required of ['events', 'harness', 'model', 'duration-ms', 'exit-code']) {
-    if (options[required] === undefined) {
-      throw new Error(`--${required} is required`);
-    }
-  }
-  return options;
-}
-
 function main(argv) {
   try {
-    const options = parseOptions(argv.slice(2));
+    const options = parseFlagPairs(argv.slice(2));
+    for (const required of ['events', 'harness', 'model', 'duration-ms', 'exit-code']) {
+      if (options[required] === undefined) throw new Error(`--${required} is required`);
+    }
     const parsed = parseJsonLines(fs.readFileSync(options.events, 'utf8'));
     const result = normalizeEvents(parsed.events, {
       harness: options.harness,

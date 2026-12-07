@@ -32,29 +32,32 @@ function withoutFencedBlocks(markdown) {
 }
 
 function extractIds(text, prefix) {
+  return extractProseIds(withoutFencedBlocks(text), prefix);
+}
+
+function extractProseIds(text, prefix) {
   const pattern = new RegExp(String.raw`\b${prefix}(\d+)\b`, 'g');
-  return uniqueSorted([...withoutFencedBlocks(text).matchAll(pattern)].map((match) => `${prefix}${match[1]}`));
+  return uniqueSorted([...text.matchAll(pattern)].map((match) => `${prefix}${match[1]}`));
 }
 
 function extractSection(markdown, heading) {
-  const lines = withoutFencedBlocks(markdown).split('\n');
-  const start = lines.findIndex((line) => line.trim() === `## ${heading}`);
-  if (start === -1) {
-    return '';
-  }
-
-  const body = [];
-  for (let index = start + 1; index < lines.length; index += 1) {
-    if (/^##\s+/.test(lines[index])) {
-      break;
-    }
-    body.push(lines[index]);
-  }
-  return body.join('\n');
+  return extractProseSection(withoutFencedBlocks(markdown), heading) ?? '';
 }
 
-function decisionTableIds(brief) {
-  const table = extractSection(brief, 'Decision Table');
+function extractProseSection(prose, heading) {
+  const matches = typeof heading === 'string' ? (line) => line === `## ${heading}` : heading;
+  const lines = prose.split('\n');
+  const start = lines.findIndex((line) => matches(line.trim()));
+  if (start === -1) {
+    return null;
+  }
+
+  const end = lines.findIndex((line, index) => index > start && /^##\s+/.test(line));
+  return lines.slice(start + 1, end === -1 ? undefined : end).join('\n');
+}
+
+function decisionTableIds(prose) {
+  const table = extractProseSection(prose, 'Decision Table') ?? '';
   return uniqueSorted(
     table
       .split(/\r?\n/)
@@ -114,20 +117,12 @@ function parseCitation(citation, itemPrefixes = ['AC']) {
   return groups.length > 0 ? groups : null;
 }
 
-function parseAcceptanceCriteria(spec) {
-  return parseNumberedCitedSection(spec, 'Acceptance Criteria', 'AC');
-}
-
-function parseConstraints(spec) {
-  return parseNumberedCitedSection(spec, 'Constraints', 'K');
-}
-
-function parseNumberedCitedSection(spec, sectionHeading, itemPrefix) {
+function parseNumberedCitedSection(section, itemPrefix) {
   const entries = [];
   const malformedIds = [];
 
-  for (const line of extractSection(spec, sectionHeading).split(/\r?\n/)) {
-    const citedIds = extractIds(line, itemPrefix);
+  for (const line of section.split('\n')) {
+    const citedIds = extractProseIds(line, itemPrefix);
     if (citedIds.length === 0) {
       continue;
     }
@@ -161,9 +156,9 @@ function parseChangelistLine(line, index) {
     };
   }
 
-  const citedAcceptanceCriteria = extractIds(line, 'AC');
-  const citedConstraints = extractIds(line, 'K');
-  const citedDecisions = extractIds(line, 'D');
+  const citedAcceptanceCriteria = extractProseIds(line, 'AC');
+  const citedConstraints = extractProseIds(line, 'K');
+  const citedDecisions = extractProseIds(line, 'D');
   const supportEntry = /^\s*-\s+`[^`]+`\s+\(support\)\s+(?:—|--|-)\s+\S/.test(line);
   if (supportEntry) {
     return {
@@ -203,9 +198,9 @@ function parseChangelistLine(line, index) {
   };
 }
 
-function parseChangelist(build) {
-  const parsedLines = extractSection(build, 'Changelist')
-    .split(/\r?\n/)
+function parseChangelist(prose) {
+  const parsedLines = (extractProseSection(prose, 'Changelist') ?? '')
+    .split('\n')
     .map((line, index) => parseChangelistLine(line, index));
   const entries = parsedLines.flatMap((line) => (line.entry === null ? [] : [line.entry]));
   const malformedIds = parsedLines.filter((line) => line.malformed).flatMap((line) => line.citedAcceptanceCriteria);
@@ -231,8 +226,12 @@ function parseChangelist(build) {
 // spec only has to name them; the build and the review must then account for
 // every one of them.
 function parseExperienceCriteria(spec) {
+  return experienceIdsIn(withoutFencedBlocks(spec));
+}
+
+function experienceIdsIn(prose) {
   const ids = [];
-  for (const line of extractSection(spec, 'Experience Criteria').split(/\r?\n/)) {
+  for (const line of (extractProseSection(prose, 'Experience Criteria') ?? '').split('\n')) {
     const match = /^\s*\d+[.)]\s+\((Q\d+)\)\s+\S/.exec(line);
     if (match) {
       ids.push(match[1]);
@@ -245,14 +244,13 @@ function parseExperienceCriteria(spec) {
 // passing gate proves the trace chain is intact, never that the product works;
 // this section is where the build says what was actually seen, and — just as
 // important — what was not.
-function parseObserved(build) {
-  const section = extractSection(build, 'Observed');
-  const declared = withoutFencedBlocks(build).split('\n').some((line) => line.trim() === '## Observed');
+function parseObserved(prose) {
+  const section = extractProseSection(prose, 'Observed');
   const observed = [];
   const notObserved = [];
   const malformedLines = [];
 
-  section.split(/\r?\n/).forEach((line, index) => {
+  (section ?? '').split('\n').forEach((line, index) => {
     if (line.trim().length === 0 || !/^\s*-\s+/.test(line)) {
       return;
     }
@@ -268,7 +266,7 @@ function parseObserved(build) {
   // A criterion claimed both ways is not observed: the conservative reading wins.
   const notObservedSet = new Set(notObserved);
   return {
-    declared,
+    declared: section !== null,
     observed: uniqueSorted(observed.filter((id) => !notObservedSet.has(id))),
     notObserved: uniqueSorted(notObserved),
     malformedLines,
@@ -309,16 +307,19 @@ function validateHandoff({ brief, spec, build }) {
     throw new TypeError('brief must be a string when provided');
   }
 
-  const decisions = brief === undefined ? [] : decisionTableIds(brief);
-  const parsedCriteria = parseAcceptanceCriteria(spec);
+  const specProse = withoutFencedBlocks(spec);
+  const buildProse = build === undefined ? null : withoutFencedBlocks(build);
+  const decisions = brief === undefined ? [] : decisionTableIds(withoutFencedBlocks(brief));
+  const parsedCriteria = parseNumberedCitedSection(extractProseSection(specProse, 'Acceptance Criteria') ?? '', 'AC');
   const entries = parsedCriteria.entries;
   const acceptanceCriteria = uniqueSorted(entries.map((entry) => entry.id));
-  const hasConstraintsSection = extractSection(spec, 'Constraints').trim().length > 0;
-  const parsedConstraints = hasConstraintsSection ? parseConstraints(spec) : { entries: [], malformedIds: [] };
+  const constraintsSection = extractProseSection(specProse, 'Constraints') ?? '';
+  const hasConstraintsSection = constraintsSection.trim().length > 0;
+  const parsedConstraints = parseNumberedCitedSection(constraintsSection, 'K');
   const constraintEntries = parsedConstraints.entries;
   const constraints = uniqueSorted(constraintEntries.map((entry) => entry.id));
-  const specDecisionIds = extractIds(spec, 'D');
-  const changelist = build === undefined ? null : parseChangelist(build);
+  const specDecisionIds = extractProseIds(specProse, 'D');
+  const changelist = buildProse === null ? null : parseChangelist(buildProse);
   const implementedAcceptanceCriteria = changelist === null
     ? []
     : uniqueSorted(changelist.entries.flatMap((entry) => entry.acceptanceCriteria));
@@ -347,7 +348,7 @@ function validateHandoff({ brief, spec, build }) {
       ...entries.flatMap((entry) => entry.decisions),
       ...constraintEntries.flatMap((entry) => entry.decisions),
     ]);
-    const deferredDecisions = extractIds(extractSection(spec, 'Deferred Decisions'), 'D');
+    const deferredDecisions = extractProseIds(extractProseSection(specProse, 'Deferred Decisions') ?? '', 'D');
 
     addError(errors, 'ACCEPTANCE_CRITERIA_WITHOUT_DECISIONS', uniqueSorted(criteriaWithoutDecisions));
     addError(errors, 'CONSTRAINTS_WITHOUT_DECISIONS', uniqueSorted(constraintsWithoutDecisions));
@@ -380,11 +381,11 @@ function validateHandoff({ brief, spec, build }) {
     }
   }
 
-  const experienceIds = parseExperienceCriteria(spec);
+  const experienceIds = experienceIdsIn(specProse);
   const experienceCriteria = uniqueSorted(experienceIds);
   addError(errors, 'DUPLICATE_EXPERIENCE_CRITERIA', duplicateIds(experienceIds));
 
-  const observedSection = build === undefined ? null : parseObserved(build);
+  const observedSection = buildProse === null ? null : parseObserved(buildProse);
   let observation = null;
   if (observedSection !== null && (observedSection.declared || experienceCriteria.length > 0)) {
     const reportable = [...acceptanceCriteria, ...experienceCriteria];
@@ -431,6 +432,7 @@ function validateHandoff({ brief, spec, build }) {
 module.exports = {
   digestText,
   extractIds,
+  extractProseSection,
   extractSection,
   parseExperienceCriteria,
   validateHandoff,

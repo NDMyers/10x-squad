@@ -14,6 +14,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { parseFlagPairs } = require('./cli-args');
 
 const RUBRIC_FIELDS = ['correctness', 'completeness', 'repo_fit'];
 const JUDGE_BRIEF = `# Blind review
@@ -28,17 +29,6 @@ For every attempt, score 1 to 5 (5 is best) on:
 
 Also say whether you would merge it as is (\`yes\` or \`no\`), and note the single biggest problem. Fill in \`scores.csv\`, one row per letter. Do not run a comparison between letters until every row is scored.
 `;
-
-function parseArgs(args) {
-  const options = {};
-  for (let index = 0; index < args.length; index += 2) {
-    const key = args[index];
-    const value = args[index + 1];
-    if (!key?.startsWith('--') || value === undefined) throw new Error('options must be --name value pairs');
-    options[key.slice(2)] = value;
-  }
-  return options;
-}
 
 function parseCsv(text) {
   const rows = [];
@@ -190,7 +180,7 @@ function reveal({ out }) {
 function main(argv) {
   try {
     const [command, ...rest] = argv.slice(2);
-    const options = parseArgs(rest);
+    const options = parseFlagPairs(rest);
     if (command === 'pack') {
       if (!options.csv || !options.task || !options.out) throw new Error('pack needs --csv, --task and --out');
       const result = pack({ csv: options.csv, task: options.task, out: options.out, seed: options.seed ? Number(options.seed) : 1 });

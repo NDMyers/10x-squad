@@ -3,26 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { extractSection, withoutFencedBlocks } = require('./handoff-validator');
-
-function extractSectionByPrefix(markdown, headingPrefix) {
-  const lines = markdown.split(/\r?\n/);
-  const escaped = headingPrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const headerRe = new RegExp(`^##\\s+${escaped}\\b`, 'i');
-  const start = lines.findIndex((line) => headerRe.test(line.trim()));
-  if (start === -1) {
-    return '';
-  }
-
-  const body = [];
-  for (let index = start + 1; index < lines.length; index += 1) {
-    if (/^##\s+/.test(lines[index])) {
-      break;
-    }
-    body.push(lines[index]);
-  }
-  return body.join('\n');
-}
+const { extractProseSection, extractSection, withoutFencedBlocks } = require('./handoff-validator');
 
 function isLikelyRepoFilePath(candidate, allowExtensionless = false) {
   if (typeof candidate !== 'string') return false;
@@ -93,10 +74,14 @@ function normalizeStem(filePath) {
 }
 
 function parseFilePlan(spec) {
-  const prose = withoutFencedBlocks(spec);
-  const section = extractSection(prose, 'File Plan (file path + one-line change description each)')
-    || extractSection(prose, 'File Plan')
-    || extractSectionByPrefix(prose, 'File Plan');
+  return parseFilePlanProse(withoutFencedBlocks(spec));
+}
+
+function parseFilePlanProse(prose) {
+  const section = extractProseSection(prose, 'File Plan (file path + one-line change description each)')
+    || extractProseSection(prose, 'File Plan')
+    || extractProseSection(prose, (heading) => /^##\s+File Plan\b/i.test(heading))
+    || '';
   const files = extractFilesFromBlock(section);
 
   if (files.length === 0 || /\bappendix\b/i.test(section)) {
@@ -189,8 +174,9 @@ function verifyBuild({ spec, build, repoRoot, enforceFilePlan = false }) {
     throw new TypeError('build must be a string');
   }
 
-  const plannedFiles = parseFilePlan(spec);
-  const hasFilePlanSection = /^##[ \t]+File Plan\b/im.test(withoutFencedBlocks(spec));
+  const prose = withoutFencedBlocks(spec);
+  const plannedFiles = parseFilePlanProse(prose);
+  const hasFilePlanSection = /^##[ \t]+File Plan\b/im.test(prose);
   const { citedFiles, supportFiles, allFiles } = parseBuildFiles(build);
   const errors = [];
   const warnings = [];
