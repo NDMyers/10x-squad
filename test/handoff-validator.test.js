@@ -9,7 +9,7 @@ const test = require('node:test');
 
 const packageRoot = path.resolve(__dirname, '..');
 const cliPath = path.join(packageRoot, 'bin', '10x-squad.js');
-const { digestText, validateHandoff } = require('../assets/runtime/handoff-validator');
+const { digestText, extractIds, extractSection, validateHandoff } = require('../assets/runtime/handoff-validator');
 const { installTenXSquad, uninstallTenXSquad } = require('../lib/installer');
 
 const brief = `
@@ -244,4 +244,75 @@ test('installed runtime exposes the same validator to every harness', () => {
 
   uninstallTenXSquad({ directory: workspace });
   assert.equal(fs.existsSync(controlPath), false, 'full uninstall owns and removes the shared runtime');
+});
+
+test.describe('D5 fenced Markdown', () => {
+  test('D5 fence kind and length control which headings and IDs count', () => {
+    const markdown = [
+      '  ````markdown',
+      '## Acceptance Criteria',
+      '- (AC90) Example.',
+      '~~~',
+      '```',
+      '- (AC91) Still fenced.',
+      '  `````',
+      '## Acceptance Criteria',
+      '- (AC1) A real `inline.path`.',
+      '~~~ markdown',
+      '## Constraints',
+      '- (AC92) Example.',
+      '```',
+      '~~~',
+      '- (AC2) Another real criterion.',
+      '## Constraints',
+      '- K1',
+      '~~~',
+      '- AC93 (unclosed).',
+    ].join('\n');
+    assert.deepEqual(extractIds(markdown, 'AC'), ['AC1', 'AC2']);
+    const acceptance = extractSection(markdown, 'Acceptance Criteria');
+    assert.match(acceptance, /`inline\.path`/);
+    assert.match(acceptance, /AC2/);
+    assert.doesNotMatch(acceptance, /AC9|## Constraints/);
+    assert.match(extractSection(markdown, 'Constraints'), /K1/);
+  });
+
+  test('D5 fenced decisions, changelist citations and observation rows do not count', () => {
+    const input = {
+      brief: [
+        '~~~', '## Decision Table', '| D90 | Fake |', '~~~',
+        '## Decision Table', '```', '| D91 | Fake |', '## Unrelated', '```', '| D1 | Real |',
+      ].join('\n'),
+      spec: [
+        '## Acceptance Criteria', '1. (AC1 ← D1) Real.',
+        '~~~~', '1. (AC90 ← D99) Fake.', '## Experience Criteria', '~~~', '~~~~',
+        '## Experience Criteria', '1. (Q1) Real.',
+      ].join('\n'),
+      build: [
+        '## Changelist',
+        '```', '- `bad.js` (AC99 ← D99) — Fake.', '## Observed', '```',
+        '- `real.js` (AC1 ← D1) — Real.',
+        '## Observed',
+        '~~~', '- (Q1) NOT_OBSERVED — Example.', '- (AC99) OBSERVED — Example.', '~~~',
+        '- (AC1, Q1) OBSERVED — Real.',
+        '```', '- (AC1) NOT_OBSERVED — Unclosed example.',
+      ].join('\n'),
+    };
+    const output = validateHandoff(input);
+    assert.equal(output.ok, true, JSON.stringify(output.errors));
+    assert.deepEqual(output.decisions, ['D1']);
+    assert.deepEqual(output.acceptance_criteria, ['AC1']);
+    assert.deepEqual(output.observation, { declared: true, observed: ['AC1', 'Q1'], not_observed: [], unreported: [] });
+  });
+
+  test('D5 a fenced Observed heading does not declare an observation section', () => {
+    const spec = '## Acceptance Criteria\n1. (AC1) Real.';
+    const build = '## Changelist\n- `real.js` (AC1) — Real.\n\n~~~\n## Observed\n- (AC1) OBSERVED — Example.';
+    const output = validateHandoff({ spec, build });
+    assert.equal(output.ok, true);
+    assert.equal(output.observation, undefined);
+    const required = validateHandoff({ spec: `${spec}\n## Experience Criteria\n1. (Q1) Real.`, build });
+    assert.equal(required.observation.declared, false);
+    assert.deepEqual(error(required, 'UNREPORTED_EXPERIENCE_CRITERIA').ids, ['Q1']);
+  });
 });

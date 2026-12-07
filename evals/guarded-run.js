@@ -18,6 +18,7 @@ const { findSessionLogByWorkdir } = require('./cost-columns.js');
 const USAGE_PREFIX = '{"type":"session.usage_record"';
 const STOPPED_EXIT = 124;
 const KILL_GRACE_MS = 10000;
+const NUMERIC_FLAGS = new Set(['max-seconds', 'max-credits', 'interval-ms']);
 
 class CreditTail {
   constructor(filePath) {
@@ -64,6 +65,21 @@ class CreditTail {
   }
 }
 
+function numericOption(name, value) {
+  const interval = name === 'interval-ms';
+  const number = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
+  if (!Number.isFinite(number) || number < 0 || (interval && number === 0)) {
+    throw new Error(`--${name} requires a finite ${interval ? 'positive' : 'nonnegative'} number`);
+  }
+  if (name === 'max-seconds' && !Number.isFinite(number * 1000)) {
+    throw new Error('--max-seconds is too large');
+  }
+  if (interval && number > 0x7fffffff) {
+    throw new Error('--interval-ms must not exceed 2147483647');
+  }
+  return number;
+}
+
 function parseArgs(argv) {
   const separator = argv.indexOf('--');
   if (separator === -1 || separator === argv.length - 1) {
@@ -74,16 +90,19 @@ function parseArgs(argv) {
   for (let index = 0; index < flags.length; index += 2) {
     const key = flags[index];
     const value = flags[index + 1];
-    if (!key?.startsWith('--') || value === undefined) throw new Error('options must be --name value pairs');
-    options[key.slice(2)] = value;
+    if (!key.startsWith('--')) throw new Error('options must be --name value pairs');
+    const name = key.slice(2);
+    if (NUMERIC_FLAGS.has(name)) numericOption(name, value);
+    else if (value === undefined) throw new Error(`${key} requires a value`);
+    options[name] = value;
   }
   return { options, command: argv.slice(separator + 1) };
 }
 
 function run({ options, command }) {
-  const maxMs = options['max-seconds'] ? Number(options['max-seconds']) * 1000 : Infinity;
-  const maxCredits = options['max-credits'] ? Number(options['max-credits']) : Infinity;
-  const intervalMs = Number(options['interval-ms'] || 5000);
+  const maxMs = Object.hasOwn(options, 'max-seconds') ? numericOption('max-seconds', options['max-seconds']) * 1000 : Infinity;
+  const maxCredits = Object.hasOwn(options, 'max-credits') ? numericOption('max-credits', options['max-credits']) : Infinity;
+  const intervalMs = Object.hasOwn(options, 'interval-ms') ? numericOption('interval-ms', options['interval-ms']) : 5000;
   const startedMs = Date.now();
   let stoppedBy = null;
   let detail = null;

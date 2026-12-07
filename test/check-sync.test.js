@@ -113,3 +113,36 @@ test('check-sync normalizes 256 source failures to a nonzero exit', () => {
   assert.equal(result.status, 1);
   assert.match(result.stdout, /SOURCE failures:\s+256/);
 });
+
+test('D11 present upstream files compare by content; both missing counterparts are lag', (t) => {
+  const workspace = makeWorkspace();
+  t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+  const upstream = path.join(workspace, 'corpay-agents', '.github');
+  fs.mkdirSync(upstream, { recursive: true });
+  fs.cpSync(path.join(workspace, '.github', 'skills'), path.join(upstream, 'skills'), { recursive: true });
+  const agent = 'agents/10x-squad.agent.md';
+  const skill = 'skills/10x-linus-build/SKILL.md';
+  fs.mkdirSync(path.join(upstream, 'agents'));
+  fs.copyFileSync(path.join(workspace, '.github', agent), path.join(upstream, agent));
+  const current = runCheck(workspace);
+  assert.equal(current.status, 0, current.stdout || current.stderr);
+  assert.match(current.stdout, /10x-linus-build: upstream current/);
+  assert.match(current.stdout, /Vivaldi: upstream current/);
+
+  for (const file of [agent, skill]) fs.appendFileSync(path.join(upstream, file), '\nUpstream drift\n');
+  const drift = runCheck(workspace);
+  assert.equal(drift.status, 1);
+  assert.match(drift.stdout, /\[UPSTREAM\] 10x-linus-build: upstream lags live/);
+  assert.match(drift.stdout, /\[UPSTREAM\] Vivaldi: upstream lags live/);
+
+  for (const file of [agent, skill]) {
+    fs.unlinkSync(path.join(upstream, file));
+    fs.unlinkSync(path.join(workspace, '.github', file));
+  }
+  const missing = runCheck(workspace);
+  assert.equal(missing.status, 1);
+  assert.match(missing.stdout, /\[UPSTREAM\] 10x-linus-build: upstream lags live/);
+  assert.match(missing.stdout, /\[UPSTREAM\] Vivaldi: upstream lags live/);
+  assert.match(missing.stdout, /UPSTREAM lag:\s+2/);
+  assert.equal(runCheck(workspace, '--not-a-mode').status, 2);
+});

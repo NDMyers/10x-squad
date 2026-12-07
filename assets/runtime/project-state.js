@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 const { validateHandoff } = require('./handoff-validator');
 
 const TIER_KEYS = ['trivial', 'lite', 'standard_clear', 'standard_ambiguous', 'complex'];
@@ -272,7 +273,11 @@ function validateProject(projectDirectory) {
   return validateProjectState(projectDirectory, state);
 }
 
-function applyTransition(projectDirectory, nextState, expectedUpdatedAt) {
+function lockedTransition(state) {
+  return { ok: false, state, errors: [{ code: 'PROJECT_TRANSITION_LOCKED' }] };
+}
+
+function applyTransition(projectDirectory, nextState, expectedUpdatedAt, lock) {
   const current = validateProject(projectDirectory);
   if (!current.ok) {
     return { ok: false, state: nextState, errors: [{ code: 'CURRENT_PROJECT_INVALID', errors: current.errors }] };
@@ -302,13 +307,13 @@ function applyTransition(projectDirectory, nextState, expectedUpdatedAt) {
   if (errors.length > 0) return { ok: false, state: nextState, errors };
 
   const statePath = path.join(projectDirectory, 'project.json');
-  const temporaryPath = path.join(projectDirectory, `.project.json.${process.pid}.${Date.now()}.tmp`);
+  const temporaryPath = path.join(projectDirectory, `.project.json.${lock.id}.tmp`);
   try {
     fs.writeFileSync(temporaryPath, `${JSON.stringify(nextState, null, 2)}\n`, { flag: 'wx' });
+    if (!lock.claimCommit()) return lockedTransition(nextState);
     fs.renameSync(temporaryPath, statePath);
-  } catch (error) {
+  } finally {
     fs.rmSync(temporaryPath, { force: true });
-    throw error;
   }
 
   return {
@@ -319,27 +324,134 @@ function applyTransition(projectDirectory, nextState, expectedUpdatedAt) {
   };
 }
 
+const LOCK_MAX_AGE_MS = 10 * 60 * 1000;
+
+function staleLockRecord(file, stat, committing) {
+  let owner;
+  try {
+    owner = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'EISDIR'].includes(error.code)) return false;
+    if (!(error instanceof SyntaxError) && !['EACCES', 'EPERM'].includes(error.code)) throw error;
+  }
+  const createdAt = typeof owner?.created_at === 'string' ? Date.parse(owner.created_at) : NaN;
+  const expired = Date.now() - (Number.isFinite(createdAt) ? createdAt : stat.mtimeMs) > LOCK_MAX_AGE_MS;
+  if (!committing && expired) return true;
+  const pid = owner?.pid;
+  if (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) return expired;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    if (error.code === 'ESRCH') return true;
+    if (error.code === 'EPERM' || error.code === 'EACCES') return false;
+    throw error;
+  }
+}
+
+function removeEmptyLockDirectory(directory) {
+  try {
+    fs.rmdirSync(directory);
+  } catch (error) {
+    if (!['ENOENT', 'ENOTEMPTY', 'EEXIST', 'ENOTDIR'].includes(error.code)) throw error;
+  }
+}
+
+function clearStaleLock(lockPath) {
+  const rootStat = fs.lstatSync(lockPath, { throwIfNoEntry: false });
+  if (!rootStat) return 'retry';
+  let record = lockPath;
+  let stat = rootStat;
+  let committing = false;
+  if (rootStat.isDirectory()) {
+    let entries;
+    try {
+      entries = fs.readdirSync(lockPath);
+    } catch (error) {
+      if (['ENOENT', 'ENOTDIR'].includes(error.code)) return 'retry';
+      throw error;
+    }
+    if (entries.length === 0) {
+      removeEmptyLockDirectory(lockPath);
+      return 'retry';
+    }
+    if (entries.length !== 1 || !/^(?:owner|commit)-[0-9a-f-]+$/.test(entries[0])) return 'blocked';
+    record = path.join(lockPath, entries[0]);
+    stat = fs.lstatSync(record, { throwIfNoEntry: false });
+    if (!stat) return 'retry';
+    committing = entries[0].startsWith('commit-');
+  }
+  if (!stat.isFile() || !staleLockRecord(record, stat, committing)) return 'blocked';
+  try {
+    fs.unlinkSync(record);
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'EISDIR'].includes(error.code)) return 'retry';
+    if (record === lockPath && error.code === 'EPERM' && fs.lstatSync(lockPath, { throwIfNoEntry: false })?.isDirectory()) {
+      return 'retry';
+    }
+    throw error;
+  }
+  if (record !== lockPath) removeEmptyLockDirectory(lockPath);
+  return 'reclaimed';
+}
+
 function transitionProject(projectDirectory, nextState, expectedUpdatedAt) {
   if (typeof expectedUpdatedAt !== 'string' || expectedUpdatedAt.length === 0) {
     return { ok: false, state: nextState, errors: [{ code: 'EXPECTED_UPDATED_AT_REQUIRED' }] };
   }
 
   const lockPath = path.join(projectDirectory, '.project-transition.lock');
-  let lock;
+  const stagingPath = fs.mkdtempSync(`${lockPath}.`);
+  const id = randomUUID();
+  const ownerName = `owner-${id}`;
+  const ownerPath = path.join(lockPath, ownerName);
+  const commitPath = path.join(lockPath, `commit-${id}`);
+  let reclaimed = false;
+  let heldPath;
   try {
-    lock = fs.openSync(lockPath, 'wx');
-  } catch (error) {
-    if (error.code === 'EEXIST') {
-      return { ok: false, state: nextState, errors: [{ code: 'PROJECT_TRANSITION_LOCKED' }] };
-    }
-    throw error;
-  }
+    fs.writeFileSync(path.join(stagingPath, ownerName), JSON.stringify({
+      pid: process.pid,
+      created_at: new Date().toISOString(),
+    }));
 
-  try {
-    return applyTransition(projectDirectory, nextState, expectedUpdatedAt);
+    // Publish a nonempty directory atomically. A delayed cleanup can only remove
+    // its own entry and an empty directory, never a replacement owner's entry.
+    while (!heldPath) {
+      try {
+        fs.renameSync(stagingPath, lockPath);
+        heldPath = ownerPath;
+      } catch (error) {
+        if (!['EEXIST', 'ENOTEMPTY', 'ENOTDIR', 'EPERM'].includes(error.code)) throw error;
+        if (error.code === 'EPERM' && !fs.existsSync(lockPath)) throw error;
+        const outcome = clearStaleLock(lockPath);
+        if (outcome === 'blocked') return { ...lockedTransition(nextState), lock_reclaimed: reclaimed };
+        if (outcome === 'reclaimed') reclaimed = true;
+      }
+    }
+
+    const result = applyTransition(projectDirectory, nextState, expectedUpdatedAt, {
+      id,
+      claimCommit() {
+        // Rename competes with stale reclaim's unlink of the same owner entry.
+        // Only the winner can proceed; a live commit may not be reclaimed.
+        try {
+          fs.renameSync(ownerPath, commitPath);
+          heldPath = commitPath;
+          return true;
+        } catch (error) {
+          if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false;
+          throw error;
+        }
+      },
+    });
+    return { ...result, lock_reclaimed: reclaimed };
   } finally {
-    fs.closeSync(lock);
-    fs.rmSync(lockPath, { force: true });
+    if (heldPath) {
+      fs.rmSync(heldPath, { force: true });
+      removeEmptyLockDirectory(lockPath);
+    } else {
+      fs.rmSync(stagingPath, { recursive: true, force: true });
+    }
   }
 }
 
@@ -400,29 +512,45 @@ function parseLegacyRegistry(markdown) {
   const projects = new Map();
   for (const line of markdown.split(/\r?\n/)) {
     const cells = splitMarkdownRow(line);
-    const pathIndex = cells.findIndex((cell) => /^\[projects\/([^/]+)\/\]\(projects\/\1\/\)$/.test(cell));
-    if (pathIndex === -1) {
-      continue;
-    }
-    const pathMatch = /^\[projects\/([^/]+)\/\]\(projects\/\1\/\)$/.exec(cells[pathIndex]);
-    if (!pathMatch) {
-      continue;
-    }
+    const pathIndex = cells.findLastIndex((cell, index) => index >= 3 && registryLinkSlug(cell) !== null);
+    if (pathIndex === -1) continue;
+    const slug = registryLinkSlug(cells[pathIndex]);
 
     const updatedAt = /^\d{4}-\d{2}(?:-\d{2})?$/.test(cells[pathIndex + 1] || '')
       ? cells[pathIndex + 1]
       : null;
-    projects.set(pathMatch[1], {
-      slug: pathMatch[1],
-      title: cells[0] || pathMatch[1],
-      tier: cells[1] || 'unmanaged',
-      status: cells[2] || 'unmanaged',
-      phase: pathIndex >= 5 ? cells[3] : 'UNMANAGED',
+    projects.set(slug, {
+      slug,
+      title: unescapeCell(cells[0]) || slug,
+      tier: unescapeCell(cells[1]) || 'unmanaged',
+      status: unescapeCell(cells[2]) || 'unmanaged',
+      phase: pathIndex >= 5 ? unescapeCell(cells[3]) : 'UNMANAGED',
       updated_at: updatedAt,
       managed: false,
     });
   }
   return projects;
+}
+
+function registryLinkSlug(cell) {
+  const link = /^\[(projects\/.+\/)\]\((.+)\)$/.exec(cell);
+  if (!link) return null;
+  const label = unescapeCell(link[1]);
+  const target = link[2];
+  const angled = target.startsWith('<') && target.endsWith('>');
+  const match = /^projects\/([^/]+)\/$/.exec(angled ? target.slice(1, -1) : target);
+  if (!match) return null;
+  let slug = match[1];
+  if (angled) {
+    try {
+      slug = decodeURIComponent(slug);
+    } catch (error) {
+      if (error instanceof URIError) return null;
+      throw error;
+    }
+  }
+  if (slug === '.' || slug === '..' || slug.includes('/')) return null;
+  return label === `projects/${slug.replace(/\r\n?|\n/g, ' ')}/` ? slug : null;
 }
 
 function loadProjectRecords(projectsRoot, existingRegistry = '') {
@@ -463,13 +591,20 @@ function loadProjectRecords(projectsRoot, existingRegistry = '') {
 }
 
 function escapeCell(value) {
-  return String(value).replaceAll('|', String.raw`\|`).replaceAll(/\r?\n/g, ' ');
+  return String(value).replace(/[\\|[\]`*<>&]/g, '\\$&').replace(/\r\n?|\n/g, ' ');
+}
+
+function unescapeCell(value) {
+  return value.replace(/\\([\\[\]`*<>&])/g, '$1');
 }
 
 function renderRegistry(records) {
   const rows = records.map((record) => {
     const projectPath = `projects/${record.slug}/`;
-    return `| ${escapeCell(record.title)} | ${record.tier} | ${record.status} | ${record.phase} | ${record.managed ? 'yes' : 'no'} | [${projectPath}](${projectPath}) | ${record.updated_at || 'unknown'} |`;
+    const target = `<projects/${encodeURIComponent(record.slug)}/>`;
+    const link = `[${escapeCell(projectPath)}](${target})`;
+    const details = [record.title, record.tier, record.status, record.phase, record.managed ? 'yes' : 'no'].map(escapeCell);
+    return `| ${[...details, link, escapeCell(record.updated_at || 'unknown')].join(' | ')} |`;
   });
 
   const hasLegacy = records.some((record) => !record.managed);

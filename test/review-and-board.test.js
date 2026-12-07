@@ -10,9 +10,9 @@ const test = require('node:test');
 const packageRoot = path.resolve(__dirname, '..');
 const cliPath = path.join(packageRoot, 'bin', '10x-squad.js');
 const { validateHandoff } = require('../assets/runtime/handoff-validator');
-const { validateReview } = require('../assets/runtime/review-validator');
+const { parseFindingBlocks, validateReview } = require('../assets/runtime/review-validator');
 const { renderBoard } = require('../assets/runtime/workflow-board');
-const { partitionFilePlan, verifyBuild } = require('../assets/runtime/build-verifier');
+const { parseFilePlan, partitionFilePlan, verifyBuild } = require('../assets/runtime/build-verifier');
 const { advancePhase } = require('../assets/runtime/phase-runner');
 
 const sampleBrief = `
@@ -128,6 +128,45 @@ Pass.
   assert.equal(result.counts.demoted, 1);
 });
 
+test('D5 review verdict ignores a fenced SPEC_DISPUTE before the real APPROVE', () => {
+  const review = [
+    '```markdown',
+    '## Verdict: SPEC_DISPUTE',
+    '```',
+    '',
+    '## Verdict: APPROVE',
+    '## Findings',
+    'None.',
+  ].join('\n');
+
+  const result = validateReview({ spec: sampleSpec, review });
+  assert.equal(result.ok, true);
+  assert.equal(result.stated_verdicts.cobalt, 'APPROVE');
+  assert.equal(result.effective_verdict, 'APPROVE');
+});
+
+test('D5 a fenced Product Check does not declare the section', () => {
+  const review = [
+    '## Verdict: APPROVE',
+    '## Findings',
+    'None.',
+    '',
+    '~~~markdown',
+    '## Product Check',
+    'RUN',
+    '~~~',
+  ].join('\n');
+
+  const result = validateReview({ spec: sampleSpec, review });
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.ok, true);
+  assert.equal(Object.hasOwn(result, 'product_check'), false);
+
+  const declared = validateReview({ spec: sampleSpec, review: `${review}\n\n## Product Check\nRUN\n` });
+  assert.equal(declared.ok, true);
+  assert.equal(declared.product_check.status, 'RUN');
+});
+
 test('validateReview enforces Cycle 2 file scope lock against moving goalposts', () => {
   const cycle1Review = `
 ## Verdict: REQUEST_CHANGES
@@ -157,6 +196,30 @@ test('validateReview enforces Cycle 2 file scope lock against moving goalposts',
   assert.deepEqual(result.demoted_findings[0].demotion_reasons, ['OUT_OF_CYCLE_SCOPE']);
 });
 
+test('D6 review scope retains drive letters and non-location colons while normalizing separators', () => {
+  const reviewWith = (...locations) => [
+    '## Verdict: REQUEST_CHANGES', '', '## Findings',
+    ...locations.flatMap((location, index) => [
+      `${index + 1}. **[MAJOR]** — (AC1) — \`${location}\``,
+      '   Proof: The query is missing the required tenant predicate.',
+      '',
+    ]),
+  ].join('\n');
+  const previousReview = reviewWith(String.raw`C:\Repo\service.js:42:3-44:8`, String.raw`.\src\calc.js:3-10`, 'lib/data.js:7');
+  const review = reviewWith(
+    'C:/Repo/service.js:9:4-12', 'src/calc.js:10-11', String.raw`.\lib\data.js:4:2`,
+    'D:/Repo/service.js:2', 'C:/repo/service.js:1', 'C:/Repo/service.js:notes', 'C:/Repo/other.js:4',
+  );
+  const parsed = parseFindingBlocks(previousReview);
+  assert.deepEqual(parsed.map((finding) => finding.file), [String.raw`C:\Repo\service.js`, String.raw`.\src\calc.js`, 'lib/data.js']);
+  assert.equal(parseFindingBlocks(review)[5].file, 'C:/Repo/service.js:notes');
+  const result = validateReview({ spec: sampleSpec, review, previousReview });
+  assert.deepEqual(result.verified_findings.map((finding) => finding.file), [
+    'C:/Repo/service.js', 'src/calc.js', String.raw`.\lib\data.js`,
+  ]);
+  assert.equal(result.demoted_findings.length, 4);
+  assert.ok(result.demoted_findings.every((finding) => finding.demotion_reasons.includes('OUT_OF_CYCLE_SCOPE')));
+});
 test('render-board CLI outputs ASCII and Markdown/Mermaid workflow boards', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), '10x-squad-board-'));
   const projectDir = path.join(root, 'payment-calc');
@@ -327,6 +390,44 @@ test('advancePhase composite runner executes gates, transitions project.json, an
   assert.deepEqual(reviewPacket.next_personas, ['cobalt', 'ralph']);
   assert.ok(fs.existsSync(path.join(workspace, '10x-squad-artifacts', 'PROJECTS.md')));
   assert.ok(fs.existsSync(path.join(projectDir, 'dashboard.html')));
+});
+
+test('D4 advance-phase reports lock reclaim even when the stored version moved', (t) => {
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), '10x-squad-phase-lock-'));
+  t.after(() => fs.rmSync(projectDir, { recursive: true, force: true }));
+  const statePath = path.join(projectDir, 'project.json');
+  const lockPath = path.join(projectDir, '.project-transition.lock');
+  const state = {
+    schema_version: 1, slug: path.basename(projectDir), title: 'Phase lock',
+    tier: 'standard_clear', status: 'active', phase: 'INTAKE',
+    updated_at: '2026-10-15T10:00:00.000Z', next_action: 'Advance to PLAN.',
+    unresolved_questions: [], artifacts: { context: 'CONTEXT.md' },
+  };
+  fs.writeFileSync(path.join(projectDir, 'CONTEXT.md'), '# Phase lock\n');
+  fs.writeFileSync(statePath, JSON.stringify(state));
+  const seedLock = () => fs.writeFileSync(lockPath, JSON.stringify({
+    pid: process.pid, created_at: new Date(Date.now() - 11 * 60_000).toISOString(),
+  }));
+  const advance = () => advancePhase({ projectDirectory: projectDir, targetPhase: 'PLAN' });
+  seedLock();
+  const read = fs.readFileSync;
+  let reads = 0;
+  const newer = { ...state, updated_at: '2026-10-15T10:01:00.000Z' };
+  const mock = t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === statePath && ++reads === 2) fs.writeFileSync(statePath, JSON.stringify(newer));
+    return read(file, ...args);
+  });
+  const stale = advance();
+  mock.mock.restore();
+  assert.equal(stale.ok, false);
+  assert.equal(stale.lock_reclaimed, true);
+  assert.equal(stale.errors[0].code, 'STATE_VERSION_MISMATCH');
+  assert.deepEqual(JSON.parse(fs.readFileSync(statePath, 'utf8')), newer);
+  seedLock();
+  const applied = advance();
+  assert.equal(applied.ok, true);
+  assert.equal(applied.phase, 'PLAN');
+  assert.equal(applied.lock_reclaimed, true);
 });
 
 test('toggle-ui CLI toggles workspace UI config and controls automatic dashboard.html syncing', () => {
@@ -570,6 +671,68 @@ See Appendix A for the full 2-file table.
   assert.ok(emptyPlanCheck.warnings.some((w) => w.code === 'EMPTY_FILE_PLAN'));
 });
 
+test('D5 File Plan prefix and Appendix fallback ignore fenced headings and entries', () => {
+  const spec = [
+    '~~~', '## File Plan — example', '- `fake.js` — Ignore.', '~~~',
+    '## File Plan — actual',
+    '````markdown', '- `also-fake.js` — Ignore.', '```', 'See Appendix B.', '````',
+    '- `real.js` — Required.', 'See Appendix A.',
+    '~~~', '## Appendix A — Example', '- `fake-appendix.js` — Ignore.', '~~~',
+    '## Appendix A — Actual File Plan', '~~~', '## Distraction', '- `example.js` — Ignore.', '~~~',
+    '| File | Action |', '| --- | --- |', '| `appendix.js` | Keep |',
+    '## Appendix B — Not selected', '- `unrelated.js` — Ignore.',
+  ].join('\n');
+  assert.deepEqual(parseFilePlan(spec), ['real.js', 'appendix.js']);
+  const build = ['## Changelist', '~~~', '- `fake.js` (AC99) — Example.', '~~~',
+    '- `real.js` (AC1) — Changed.', '- `appendix.js` (AC1) — Changed.'].join('\n');
+  const result = verifyBuild({ spec, build, enforceFilePlan: true });
+  assert.equal(result.scope_clean, true);
+  assert.deepEqual(result.cited_files, ['real.js', 'appendix.js']);
+  assert.equal(verifyBuild({
+    spec: '~~~\n## File Plan\n- `nothing.js` — Example.',
+    build,
+  }).warnings.some((warning) => warning.code === 'EMPTY_FILE_PLAN'), false);
+});
+
+test('D8 every control parser rejects missing and option-like arguments before effects', async (t) => {
+  for (const [args, message] of [
+    [['validate-handoff', '--spec'], /--spec requires a path/],
+    [['generate-registry', '--projects-root', '.', '--output'], /--output requires a path/],
+    [['toggle-ui', '--on', '--scope', 'workspace', '--workspace-root'], /--workspace-root requires a value/],
+  ]) {
+    await t.test(args[0], (t) => {
+      const cwd = fs.mkdtempSync(path.join(os.tmpdir(), '10x-squad-control-options-'));
+      t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+      for (const tail of [[], ['--help'], ['-h']]) {
+        const result = spawnSync(process.execPath, [cliPath, ...args, ...tail], { cwd, encoding: 'utf8' });
+        assert.equal(result.status, 2, result.stderr || result.stdout);
+        assert.match(result.stderr, message);
+      }
+      assert.deepEqual(fs.readdirSync(cwd), []);
+    });
+  }
+});
+
+test('D12 bin help advertises the HTML board format and the CLI renders it', (t) => {
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), '10x-squad-html-help-'));
+  t.after(() => fs.rmSync(projectDir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(projectDir, 'project.json'), JSON.stringify({
+    title: 'HTML board', slug: 'html-board', phase: 'BUILD', status: 'active', tier: 'standard_clear',
+    updated_at: new Date().toISOString(), next_action: 'Verify help and rendering.', artifacts: {},
+  }));
+  const run = (...args) => spawnSync(process.execPath, [cliPath, ...args], { encoding: 'utf8' });
+  const help = run('--help');
+  assert.equal(help.status, 0);
+  const formats = /--format <name>\s+Board format: (.+)/.exec(help.stdout)[1].split(' | ');
+  assert.deepEqual(formats, ['ascii', 'ansi', 'html', 'markdown', 'json']);
+  for (const format of formats) assert.ok(renderBoard(projectDir, { format }).length > 0);
+  const html = run('render-board', '--project', projectDir, '--format', 'html');
+  assert.equal(html.status, 0, html.stderr);
+  assert.match(html.stdout, /^<!DOCTYPE html>/);
+  const invalid = run('render-board', '--project', projectDir, '--format', 'bogus');
+  assert.equal(invalid.status, 2);
+  assert.ok(invalid.stderr.includes(`Unknown board format: bogus. Accepted formats: ${formats.join(', ')}`), invalid.stderr);
+});
 test('partitionFilePlan normalizes PascalCase/kebab-case test stems and coalesces >4 disjoint files into bounded parallel batches', () => {
   const stemSpec = `
 ## File Plan

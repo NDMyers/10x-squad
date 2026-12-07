@@ -14,13 +14,30 @@ function uniqueSorted(values) {
   return [...new Set(values)].sort(numericTraceSort);
 }
 
+function withoutFencedBlocks(markdown) {
+  let fence = null;
+  return markdown.split(/\r?\n/).map((line) => {
+    if (fence) {
+      const closer = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (closer && closer[1][0] === fence[0] && closer[1].length >= fence.length) fence = null;
+      return '';
+    }
+    const opener = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (opener && (opener[1][0] === '~' || !opener[2].includes('`'))) {
+      fence = opener[1];
+      return '';
+    }
+    return line;
+  }).join('\n');
+}
+
 function extractIds(text, prefix) {
   const pattern = new RegExp(String.raw`\b${prefix}(\d+)\b`, 'g');
-  return uniqueSorted([...text.matchAll(pattern)].map((match) => `${prefix}${match[1]}`));
+  return uniqueSorted([...withoutFencedBlocks(text).matchAll(pattern)].map((match) => `${prefix}${match[1]}`));
 }
 
 function extractSection(markdown, heading) {
-  const lines = markdown.split(/\r?\n/);
+  const lines = withoutFencedBlocks(markdown).split('\n');
   const start = lines.findIndex((line) => line.trim() === `## ${heading}`);
   if (start === -1) {
     return '';
@@ -230,7 +247,7 @@ function parseExperienceCriteria(spec) {
 // important — what was not.
 function parseObserved(build) {
   const section = extractSection(build, 'Observed');
-  const declared = /^##\s+Observed\s*$/m.test(build);
+  const declared = withoutFencedBlocks(build).split('\n').some((line) => line.trim() === '## Observed');
   const observed = [];
   const notObserved = [];
   const malformedLines = [];
@@ -417,4 +434,5 @@ module.exports = {
   extractSection,
   parseExperienceCriteria,
   validateHandoff,
+  withoutFencedBlocks,
 };

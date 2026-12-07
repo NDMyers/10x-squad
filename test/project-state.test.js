@@ -4,14 +4,15 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { execFile, spawnSync } = require('node:child_process');
 const test = require('node:test');
+const { promisify } = require('node:util');
 const { symlinkOrSkip } = require('./support/platform');
 
 const packageRoot = path.resolve(__dirname, '..');
 const controlPath = path.join(packageRoot, 'assets', 'runtime', 'control.js');
 const projectState = require('../assets/runtime/project-state');
-const { generateRegistry, transitionProject, validateProject } = projectState;
+const { generateRegistry, loadProjectRecords, splitMarkdownRow, transitionProject, validateProject } = projectState;
 const { digestText, validateHandoff } = require('../assets/runtime/handoff-validator');
 const routingConstants = require('../assets/skills/10x-squad-configure-tiers/scripts/routing-constants');
 
@@ -315,8 +316,126 @@ test('generates PROJECTS.md from validated project states in slug order', () => 
 
   assert.ok(registry.indexOf('Alpha Project') < registry.indexOf('Zeta \\| Project'));
   assert.match(registry, /\| Alpha Project \| standard_clear \| complete \| DELIVER \|/);
-  assert.match(registry, /\[projects\/alpha-project\/\]\(projects\/alpha-project\/\)/);
+  assert.match(registry, /\[projects\/alpha-project\/\]\(<projects\/alpha-project\/>\)/);
   assert.match(registry, /2026-08-21/);
+});
+
+test.describe('D4 transition lock recovery', () => {
+  function lockFixture(t) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), '10x-squad-lock-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const { projectDirectory, state } = makeProject(root, 'lock-project');
+    const next = { ...state, updated_at: '2026-08-21T12:01:00.000Z', next_action: 'Finish the build.' };
+    return { projectDirectory, state, next, lockPath: path.join(projectDirectory, '.project-transition.lock') };
+  }
+
+  test('D4 blocks live, unreadable, and permission-unknown fresh owners', async (t) => {
+    for (const kind of ['live', 'malformed', 'permission denied']) {
+      await t.test(kind, (t) => {
+        const { projectDirectory, state, next, lockPath } = lockFixture(t);
+        const contents = kind === 'malformed' ? '{partial' : JSON.stringify({ pid: process.pid, created_at: new Date().toISOString() });
+        fs.writeFileSync(lockPath, contents);
+        if (kind === 'permission denied') {
+          t.mock.method(process, 'kill', () => { throw Object.assign(new Error('permission denied'), { code: 'EPERM' }); });
+        }
+        const result = transitionProject(projectDirectory, next, state.updated_at);
+        assert.equal(result.ok, false);
+        assert.ok(error(result, 'PROJECT_TRANSITION_LOCKED'));
+        assert.equal(result.lock_reclaimed, false);
+        assert.equal(fs.readFileSync(lockPath, 'utf8'), contents);
+        assert.deepEqual(validateProject(projectDirectory).state, state);
+      });
+    }
+  });
+
+  test('D4 reclaims dead, expired live, and old metadata-free owner records', async (t) => {
+    const child = spawnSync(process.execPath, ['-e', ''], { timeout: 2500 });
+    assert.equal(child.status, 0);
+    for (const kind of ['dead', 'expired live', 'old metadata-free', 'version mismatch']) {
+      await t.test(kind, (t) => {
+        const { projectDirectory, state, next, lockPath } = lockFixture(t);
+        const fresh = new Date().toISOString();
+        const old = new Date(Date.now() - 11 * 60_000);
+        const expired = kind !== 'dead';
+        if (kind === 'old metadata-free') {
+          fs.writeFileSync(lockPath, '');
+          fs.utimesSync(lockPath, old, old);
+        } else {
+          fs.mkdirSync(lockPath);
+          fs.writeFileSync(path.join(lockPath, 'owner-10000000-1000-4000-8000-000000000000'), JSON.stringify({
+            pid: kind === 'dead' ? child.pid : process.pid,
+            created_at: expired ? old.toISOString() : fresh,
+          }));
+        }
+        const mismatch = kind === 'version mismatch';
+        const result = transitionProject(projectDirectory, next, mismatch ? next.updated_at : state.updated_at);
+        assert.equal(result.lock_reclaimed, true);
+        assert.equal(result.ok, !mismatch);
+        if (mismatch) assert.ok(error(result, 'STATE_VERSION_MISMATCH'));
+        assert.deepEqual(validateProject(projectDirectory).state, mismatch ? state : next);
+        assert.equal(fs.existsSync(lockPath), false);
+      });
+    }
+  });
+
+  test('D4 simultaneous reclaim attempts commit only one successor', async (t) => {
+    const { projectDirectory, state, next, lockPath } = lockFixture(t);
+    fs.mkdirSync(lockPath);
+    fs.writeFileSync(path.join(lockPath, 'owner-10000000-1000-4000-8000-000000000000'), JSON.stringify({
+      pid: process.pid, created_at: new Date(Date.now() - 11 * 60_000).toISOString(),
+    }));
+    const transition = `const [modulePath, dir, draft, expected] = process.argv.slice(1);
+      console.log(JSON.stringify(require(modulePath).transitionProject(dir, JSON.parse(draft), expected)));`;
+    const attempt = (draft) => promisify(execFile)(
+      process.execPath,
+      ['-e', transition, require.resolve('../assets/runtime/project-state'), projectDirectory, JSON.stringify(draft), state.updated_at],
+      { timeout: 3000 }
+    ).then(({ stdout }) => JSON.parse(stdout));
+    const results = await Promise.all([attempt(next), attempt({ ...next, next_action: 'A competing next action.' })]);
+    const winners = results.filter((result) => result.ok);
+    assert.equal(winners.length, 1);
+    assert.equal(results.filter((result) => result.lock_reclaimed).length, 1);
+    assert.deepEqual(validateProject(projectDirectory).state, winners[0].state);
+    assert.ok(results.some((result) => error(result, 'PROJECT_TRANSITION_LOCKED') || error(result, 'STATE_VERSION_MISMATCH')));
+    assert.equal(fs.existsSync(lockPath), false);
+  });
+
+  test('D4 a live commit is pinned through the atomic state replacement', (t) => {
+    const { projectDirectory, state, next, lockPath } = lockFixture(t);
+    const committing = 'commit-10000000-1000-4000-8000-000000000000';
+    fs.mkdirSync(lockPath);
+    fs.writeFileSync(path.join(lockPath, committing), JSON.stringify({
+      pid: process.pid, created_at: new Date(Date.now() - 11 * 60_000).toISOString(),
+    }));
+    const result = transitionProject(projectDirectory, next, state.updated_at);
+    assert.ok(error(result, 'PROJECT_TRANSITION_LOCKED'));
+    assert.equal(result.lock_reclaimed, false);
+    assert.deepEqual(validateProject(projectDirectory).state, state);
+    assert.deepEqual(fs.readdirSync(lockPath), [committing]);
+  });
+
+  test('D4 a displaced owner cannot commit or remove the successor record', (t) => {
+    const { projectDirectory, state, next, lockPath } = lockFixture(t);
+    const successor = path.join(lockPath, 'owner-10000000-1000-4000-8000-000000000000');
+    const rename = fs.renameSync;
+    let inspectedOwner;
+    t.mock.method(fs, 'renameSync', (from, to) => {
+      if (path.dirname(from) === lockPath && path.basename(to).startsWith('commit-')) {
+        inspectedOwner = JSON.parse(fs.readFileSync(from, 'utf8'));
+        fs.unlinkSync(from);
+        fs.writeFileSync(successor, JSON.stringify({ pid: process.pid, created_at: new Date().toISOString() }));
+      }
+      return rename(from, to);
+    });
+    const result = transitionProject(projectDirectory, next, state.updated_at);
+    assert.equal(inspectedOwner?.pid, process.pid);
+    assert.ok(Number.isFinite(Date.parse(inspectedOwner.created_at)));
+    assert.equal(result.ok, false);
+    assert.ok(error(result, 'PROJECT_TRANSITION_LOCKED'));
+    assert.deepEqual(validateProject(projectDirectory).state, state);
+    assert.deepEqual(fs.readdirSync(lockPath), [path.basename(successor)]);
+    assert.deepEqual(fs.readdirSync(projectDirectory).filter((file) => file.endsWith('.tmp')), []);
+  });
 });
 
 test('registry generation preserves and labels legacy projects during migration', () => {
@@ -344,6 +463,29 @@ test('registry generation preserves and labels legacy projects during migration'
   assert.match(regenerated, /\| Legacy \\\| Name \| Standard \(clear\) \| COMPLETE \| UNMANAGED \|/);
   assert.match(registry, /\| unregistered-project \| unmanaged \| unmanaged \| UNMANAGED \|/);
   assert.match(registry, /Legacy projects remain visible but must receive `project\.json` before resumption/);
+});
+
+test('D7 registry escapes all cells and round-trips bare and angle-delimited links', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), '10x-squad-escaped-registry-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const slug = 'legacy [account] (archive)';
+  fs.mkdirSync(path.join(root, slug));
+  makeProject(root, 'managed-project', { title: 'Managed \\| [title]\r\nnext line' });
+  const title = 'Legacy \\| [title]';
+  const tier = 'Custom | tier';
+  const status = 'HELD [local] \\ support';
+  const phase = 'REVIEW | RETRY';
+  const old = String.raw`| Legacy \\\| \[title\] | Custom \| tier | HELD \[local\] \\ support | REVIEW \| RETRY | no | [projects/${slug}/](projects/${slug}/) | 2026-07 |`;
+
+  const first = generateRegistry(root, old);
+  assert.match(first, /\(<projects\/legacy%20%5Baccount%5D%20\(archive\)\/>\)/);
+  assert.ok(first.includes(String.raw`Managed \\\| \[title\] next line`));
+  assert.equal(generateRegistry(root, first), first);
+  const rows = first.split('\n').filter((line) => line.startsWith('|')).slice(2);
+  assert.deepEqual(rows.map((row) => splitMarkdownRow(row).length), [7, 7]);
+  assert.deepEqual(loadProjectRecords(root, first).find((record) => record.slug === slug), {
+    slug, title, tier, status, phase, updated_at: '2026-07', managed: false,
+  });
 });
 
 test('control CLI validates state and writes a generated registry', () => {

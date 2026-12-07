@@ -132,6 +132,27 @@ test('guarded run passes the exit code through and leaves no marker when no cap 
   assert.equal(fs.existsSync(marker), false);
 });
 
+test('D10 invalid numeric guard flags name the flag and exit 2 before launch', async (t) => {
+  const directory = tempDir();
+  const marker = path.join(directory, 'child-ran');
+  const command = [process.execPath, '-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`];
+  for (const flag of ['--max-seconds', '--max-credits', '--interval-ms']) {
+    for (const value of [undefined, '', '  ', 'nope', 'NaN', 'Infinity', '-Infinity', '-1']) {
+      await t.test(`${flag} ${JSON.stringify(value)}`, () => {
+        fs.rmSync(marker, { force: true });
+        const result = guarded(value === undefined ? [flag] : [flag, value], command);
+        assert.equal(result.status, 2, result.stderr || result.stdout);
+        assert.ok(result.stderr.includes(flag), result.stderr);
+        assert.equal(fs.existsSync(marker), false);
+      });
+    }
+  }
+  assert.equal(guarded(['--max-seconds', '1e308'], command).status, 2);
+  assert.equal(guarded(['--interval-ms', '0'], command).status, 2);
+  assert.equal(guarded(['--interval-ms', '2147483648'], command).status, 2);
+  assert.equal(fs.existsSync(marker), false);
+});
+
 function legacyConfig() {
   const tiers = ['trivial', 'lite', 'standard_clear', 'standard_ambiguous', 'complex'];
   const row = (value) => Object.fromEntries(tiers.map((tier) => [tier, value]));
@@ -232,6 +253,76 @@ test('blind packing hides the arm from the judge packet and reveal joins scores 
   assert.equal(summary.baseline.mean_credits, 8500);
   assert.equal(summary.budget.mean_credits, 4500);
   assert.equal(summary.budget.would_merge, '2/2');
+});
+
+function packFixture(directory, eventsPaths) {
+  const csv = path.join(directory, 'outside-evals.csv');
+  fs.writeFileSync(csv, [
+    'variant,task,rep,pass,credits,quality,raw_events',
+    ...eventsPaths.map((events, index) => `arm,campaign,${index + 1},1,5,1,${events}`),
+    '',
+  ].join('\n'));
+  return { csv, task: 'campaign', out: path.join(directory, 'blind') };
+}
+
+function evalAttempt(directory, name) {
+  const run = path.join(directory, name);
+  fs.mkdirSync(run);
+  fs.writeFileSync(path.join(run, 'final.patch'), `diff for ${name}\n`);
+  return path.join(run, 'events.jsonl');
+}
+
+test('D10 blind CLI resolves relative raw events from evals, not the CSV folder', () => {
+  const directory = tempDir();
+  const events = evalAttempt(directory, 'path-relative-to-evals');
+  const relative = path.relative(evalRoot, events);
+  const levelsUp = relative.split(path.sep).filter((part) => part === '..').length;
+  const nestedCsvDirectory = path.join(directory, ...Array(levelsUp + 1).fill('csv'));
+  fs.mkdirSync(nestedCsvDirectory, { recursive: true });
+  assert.notEqual(path.resolve(nestedCsvDirectory, relative), events);
+  const options = packFixture(nestedCsvDirectory, [relative, evalAttempt(directory, 'absolute')]);
+  const result = spawnSync(process.execPath, [
+    path.join(evalRoot, 'blind.js'), 'pack', '--csv', options.csv, '--task', options.task, '--out', options.out,
+  ], { cwd: directory, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /packed 2 attempts/);
+  assert.deepEqual(fs.readdirSync(path.join(options.out, 'packet')).sort(), ['A.patch', 'B.patch']);
+
+  const overrideRoot = tempDir();
+  const overrideEvents = evalAttempt(overrideRoot, 'explicit-root');
+  const overridden = { ...packFixture(nestedCsvDirectory, [path.relative(overrideRoot, overrideEvents)]), evalsRoot: overrideRoot };
+  assert.equal(pack(overridden).packed, 1);
+  assert.equal(fs.readFileSync(path.join(options.out, 'packet', 'A.patch'), 'utf8'), 'diff for explicit-root\n');
+});
+
+test('D10 repacking an unscored output removes only obsolete generated packets', () => {
+  const directory = tempDir();
+  const events = ['one', 'two', 'three'].map((name) => evalAttempt(directory, name));
+  const options = packFixture(directory, events);
+  assert.equal(pack(options).packed, 3);
+  const packets = path.join(options.out, 'packet');
+  fs.writeFileSync(path.join(packets, 'notes.txt'), 'Keep this note.');
+  assert.equal(pack(packFixture(directory, [events[0]])).packed, 1);
+  assert.deepEqual(fs.readdirSync(packets).sort(), ['A.patch', 'notes.txt']);
+  assert.equal(fs.readFileSync(path.join(packets, 'A.patch'), 'utf8'), 'diff for one\n');
+});
+
+test('D10 a partially filled score sheet blocks repack without touching output', () => {
+  const directory = tempDir();
+  const events = ['one', 'two'].map((name) => evalAttempt(directory, name));
+  const options = packFixture(directory, events);
+  pack(options);
+  const files = ['scores.csv', 'blind-key.json', 'JUDGE.md', 'packet/A.patch', 'packet/B.patch'];
+  const readFiles = () => files.map((file) => fs.readFileSync(path.join(options.out, file)));
+  const scoresPath = path.join(options.out, 'scores.csv');
+  const blankScores = fs.readFileSync(scoresPath, 'utf8');
+  for (const partial of ['A,4,,,,', 'A,,,,,One concrete concern']) {
+    fs.writeFileSync(scoresPath, blankScores.replace('A,,,,,', partial));
+    const before = readFiles();
+    assert.throws(() => pack(packFixture(directory, [events[1]])), /refusing to repack scored output/);
+    assert.deepEqual(readFiles(), before);
+    assert.deepEqual(fs.readdirSync(path.join(options.out, 'packet')).sort(), ['A.patch', 'B.patch']);
+  }
 });
 
 test('a dry run records cost columns from usage records and the summary prints them', () => {

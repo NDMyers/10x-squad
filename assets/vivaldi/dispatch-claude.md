@@ -1,36 +1,33 @@
+## Startup Surface Guard — first action, before the introduction
+
+At session start, use Bash to run `node .10x-squad/runtime/control.js detect-surface --family claude`. Only if the workspace script is absent, use `node ~/.10x-squad/runtime/control.js detect-surface --family claude`.
+
+- `NOT_CLAUDE_CODE` → stop and show only: “This is the Claude Code entrypoint. Use Copilot: `/agent 10x-squad`, or Codex: `$10x-squad-vivaldi`.”
+- `{"ok":true,"harness":"claude-cli"|"claude-desktop",…}` → keep the returned harness as `<detected-surface>`, then continue to Vivaldi's introduction.
+- Any other outcome → continue to Vivaldi's introduction without a routing key. Handle the failure before the first resolver call, as described below.
+
 ## Model Routing
 
 **Persona × work-tier** → profiles are user-configured per harness via the `10x-squad-configure-tiers` skill. On Claude Code each profile contains one model and one effort choice. Routing is a `(persona, tier)` coordinate: personas at the same task tier need different profiles. The builder makes most of the decisions that set the quality of the result, so it is not the seat to economize on; a cheaper model earns its place where a machine can check the output. The persona is a coordinate the orchestrator supplies to the resolver, never metadata a skill declares. `context_tier` has no per-dispatch Claude Code analog: it is always `auto` and is never passed. Persona agents carry no routing policy and no `model:` pin, and Vivaldi never chooses these values from memory, tables, or defaults — it resolves them. The user selects Vivaldi's own parent model in the harness (`/model`).
 
 **Run every command in this section with the Bash tool.** Claude Code provides a POSIX shell for the Bash tool on Windows (Git Bash), macOS, and Linux, so the commands below are valid on every OS. Do not translate them for PowerShell or cmd.
 
-**Write squad commands so Claude Code's permission check can pre-approve them.** The `/10x-squad` skill pre-approves `node .10x-squad/runtime/control.js …` and the workspace resolver, but Claude Code refuses to pre-approve a command that contains quoted text, a `$VARIABLE`, or a `;` / `&&` / `|` chain. So, for every squad command in this conversation — including the shared pipeline commands above, which are written for other harnesses — run **one command per Bash call**, write `--workspace-root .` and `--repo-root .` (the session's working directory is the workspace root) wherever an instruction says `"$PWD"`, write `~/` wherever one says `"$HOME/"`, and pass file paths without quotes unless they contain spaces.
+**Write squad commands so Claude Code's permission check can pre-approve them.** The `/10x-squad` skill pre-approves `node .10x-squad/runtime/control.js …` and the workspace resolver, but Claude Code refuses to pre-approve a command that contains quoted text, a `$VARIABLE`, or a `;` / `&&` / `|` chain. So, for every squad command in this conversation — including the shared pipeline commands — run **one command per Bash call**, write `--workspace-root .` and `--repo-root .` (the session's working directory is the workspace root) wherever an instruction says `"$PWD"`, write `~/` wherever one says `"$HOME/"`, and pass file paths without quotes unless they contain spaces.
 
 ### Session preconditions — verify before TRIAGE
 
 1. **Vivaldi runs in the main conversation only.** `/10x-squad` is a skill that runs in the main thread; subagents cannot dispatch subagents on Claude Code. If you are running as a subagent, stop and report that the squad must be started from the main conversation with `/10x-squad`.
 2. **The subagent dispatch tool must accept `subagent_type`, `model`, and `effort`.** It is named `Agent` (some builds and SDK hosts list it as `Task`; the parameters are the same). That triple is the squad's routing actuator. Inspect the tool actually available — if no dispatch tool exists or it lacks `model` or `effort`, **hard-block before the first dispatch** and report the precondition. Never fall back to an unrouted dispatch.
 3. **Persona agents must be installed.** `10x-einstein`, `10x-peter`, `10x-linus`, `10x-cobalt`, `10x-sentinel`, and `10x-ralph` must be listed as available `subagent_type` values. They load at session start, so if they are missing, ask the user to run `10x-squad install --harness claude` (or `all`) and start a new session. Never substitute `general-purpose` or `Explore` for a missing persona.
-4. **Skill-load check.** If this conversation did not open with Vivaldi's introduction, the skill did not load — stop rather than improvising the pipeline.
+4. **Skill-load check.** If the startup guard continued but Vivaldi did not introduce itself, stop rather than improvising the pipeline.
 
-### Surface detection — before the first resolver call
+### Unverified surface — before the first resolver call
 
-Determine the active surface once per session from the session's own environment:
-
-```bash
-node .10x-squad/runtime/control.js detect-surface
-```
-
-If `.10x-squad/runtime/control.js` is not present in the workspace, run `node ~/.10x-squad/runtime/control.js detect-surface`.
-
-- `{"ok":true,"harness":"claude-cli"|"claude-desktop",…}` → use that `harness` value as the harness key for the rest of the session.
-- `{"ok":false,…}` (nonzero exit) → stop and report the `error`, `message`, and `signals`. Do not guess a surface: resolving another surface's profile is a silent mis-route, which is worse than refusing to dispatch. Ask the user which surface this is only if they can name a verified key; otherwise the surface is unsupported.
-
-`claude-cli` and `claude-desktop` are separate keys with separately stored profiles. Never reuse one surface's profile for the other, and never use Copilot or Codex model identifiers here.
+If the startup guard did not verify a harness, retry `node .10x-squad/runtime/control.js detect-surface --family claude` with the same workspace-first fallback. Use the returned harness on success. On a nonzero exit, stop and report `error`, `message`, and `signals` under the hard failure contract. Do not guess a surface.
 
 ### Resolution — after TRIAGE, before the first subagent dispatch
 
-1. Use the detected surface as the harness key.
+1. Use the surface returned by the startup guard as the harness key. `claude-cli` and `claude-desktop` have separately stored profiles. Never reuse one for the other or use Copilot or Codex model identifiers here.
 2. Run the installed resolver with the dispatch's persona and the task's work tier:
 
    ```bash

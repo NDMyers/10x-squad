@@ -1,3 +1,11 @@
+## Startup Surface Guard — first action, before the introduction
+
+At session start, use `run_command` to run `node .10x-squad/runtime/control.js detect-surface --family antigravity`. Only if the workspace script is absent, use `node ~/.10x-squad/runtime/control.js detect-surface --family antigravity`.
+
+- `NOT_ANTIGRAVITY` → stop and show only: “This is the Antigravity entrypoint. Use Copilot: `/agent 10x-squad`, or Codex: `$10x-squad-vivaldi`.”
+- `{"ok":true,"harness":"antigravity-cli"|"antigravity-desktop",…}` → keep the returned harness as `<detected-surface>`, then continue to Vivaldi's introduction.
+- Any other outcome → continue to Vivaldi's introduction without a routing key. Handle the failure before the first resolver call, as described below.
+
 ## Model Routing
 
 **Persona × work-tier** → profiles are user-configured per harness via the `10x-squad-configure-tiers` skill. On Antigravity each profile contains one exact selectable model identifier (`antigravity-cli` or `antigravity-desktop`). Routing is a `(persona, tier)` coordinate: the same task tier can warrant a frontier model for the personas that plan and gate the work, and a cheaper one for the persona executing an already-reviewed spec. The persona is a coordinate the orchestrator supplies to the resolver, never metadata a skill declares. Antigravity model identifiers encode reasoning effort directly in the slug and neither child dispatch actuator takes a separate effort or context parameter, so `reasoning_effort` and `context_tier` both resolve to `auto` and are never passed separately. Persona agents in `.agents/agents/10x-<persona>.md` carry no routing policy and no `model:` pin, and Vivaldi never chooses these values from memory, tables, or defaults — it resolves them. The user selects Vivaldi's own parent model in the harness (`/model` or `agy --model`).
@@ -7,26 +15,15 @@
 1. **Vivaldi runs in the main conversation only.** `/10x-squad` is a root skill; subagents must not orchestrate the squad pipeline. If you are running as a subagent, stop and report that the squad must be started from the main conversation with `/10x-squad`.
 2. **A subagent dispatch actuator (`invoke_subagent` or `swarm`) must exist.** Inspect the tools actually available in this session: `invoke_subagent` dispatches `.agents/agents/10x-<persona>.md` custom subagents by `TypeName`, and `swarm` (`action: "add"`) dispatches workers pinned to any exact model slug from the Antigravity catalog. If neither dispatch actuator is available, **hard-block before the first dispatch** and report the precondition. Never fall back to an unrouted dispatch.
 3. **Persona agents and skills must be installed.** `10x-einstein`, `10x-peter`, `10x-linus`, `10x-cobalt`, `10x-sentinel`, and `10x-ralph` must be installed under `.agents/agents/10x-<persona>.md` (or `~/.gemini/config/agents/10x-<persona>.md` for a home-directory install) alongside their skills in `.agents/skills/`. If missing, ask the user to run `10x-squad install --harness antigravity` (or `all`) and start a new session. Never substitute `self` or an unconfigured generic agent for a missing persona.
-4. **Skill-load check.** If this conversation did not open with Vivaldi's introduction, the skill did not load — stop rather than improvising the pipeline.
+4. **Skill-load check.** If the startup guard continued but Vivaldi did not introduce itself, stop rather than improvising the pipeline.
 
-### Surface detection — before the first resolver call
+### Unverified surface — before the first resolver call
 
-Determine the active Antigravity surface once per session from the session's own environment using `run_command`:
-
-```bash
-node .10x-squad/runtime/control.js detect-surface --family antigravity
-```
-
-If `.10x-squad/runtime/control.js` is not present in the workspace, run `node ~/.10x-squad/runtime/control.js detect-surface --family antigravity`.
-
-- `{"ok":true,"harness":"antigravity-cli"|"antigravity-desktop",…}` → use that `harness` value as `<detected-surface>` for the rest of the session (`ANTIGRAVITY_APP_DATA_DIR` basename `antigravity-cli` or `ANTIGRAVITY_AGENTAPI_EXE` ending in `agy` selects `antigravity-cli`; basename `antigravity` or `antigravity-ide`, or `__CFBundleIdentifier=com.google.antigravity`, selects `antigravity-desktop`).
-- `{"ok":false,…}` (nonzero exit) → **STOP** and report `error`, `message`, and `signals` verbatim. Do not guess between `antigravity-cli` and `antigravity-desktop`: resolving another surface's profile is a silent mis-route, which is worse than refusing to dispatch.
-
-`antigravity-cli` and `antigravity-desktop` are separate surface keys with separately stored profiles. Never reuse one surface's profile for the other, and never use Copilot, Codex, or Claude model identifiers here.
+If the startup guard did not verify a harness, retry `node .10x-squad/runtime/control.js detect-surface --family antigravity` with the same workspace-first fallback. Use the returned harness on success. On a nonzero exit, stop and report `error`, `message`, and `signals` verbatim under the hard failure contract. Do not guess a surface.
 
 ### Resolution — after TRIAGE, before the first subagent dispatch
 
-1. Use `<detected-surface>` as the harness key.
+1. Use the surface returned by the startup guard as the harness key. `antigravity-cli` and `antigravity-desktop` have separately stored profiles. Never reuse one for the other or use Copilot, Codex, or Claude model identifiers here.
 2. Run the installed resolver with the dispatch's persona and the task's work tier:
 
    ```bash

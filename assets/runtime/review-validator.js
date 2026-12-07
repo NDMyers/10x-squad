@@ -1,6 +1,6 @@
 'use strict';
 
-const { digestText, extractIds, extractSection, parseExperienceCriteria } = require('./handoff-validator');
+const { digestText, extractIds, extractSection, parseExperienceCriteria, withoutFencedBlocks } = require('./handoff-validator');
 
 const VALID_VERDICTS = new Set(['APPROVE', 'REQUEST_CHANGES', 'SPEC_DISPUTE']);
 const SEVERITIES = new Set(['CRITICAL', 'MAJOR', 'MINOR']);
@@ -18,7 +18,7 @@ function parseEdgeCaseIds(spec) {
 }
 
 function parseVerdict(reviewText) {
-  const match = /^##\s+Verdict:\s*\[?\s*(APPROVE|REQUEST_CHANGES|SPEC_DISPUTE)\s*\]?\s*$/m.exec(reviewText);
+  const match = /^##\s+Verdict:\s*\[?\s*(APPROVE|REQUEST_CHANGES|SPEC_DISPUTE)\s*\]?\s*$/m.exec(withoutFencedBlocks(reviewText));
   return match ? match[1] : null;
 }
 
@@ -55,15 +55,22 @@ function parseFindingBlocks(reviewText, source = 'cobalt') {
   return blocks.map((block) => parseFindingBlock(block));
 }
 
+const LINE_REFERENCE = /:\d+(?::\d+)?(?:-\d+(?::\d+)?)?$/;
+
+function scopePath(file) {
+  return file.replaceAll('\\', '/').replace(/^(?:\.\/)+/, '');
+}
+
 function parseFindingBlock(block) {
   const severityMatch = /\*\*\[(CRITICAL|MAJOR|MINOR)\]\*\*|\[(CRITICAL|MAJOR|MINOR)\]|\b(CRITICAL|MAJOR|MINOR)\b/.exec(
     block.header
   );
   const severity = severityMatch ? (severityMatch[1] || severityMatch[2] || severityMatch[3]) : null;
-  const fileMatch = /`([^`]+\.[a-zA-Z0-9]+(?::\d+)?)`/.exec(block.header)
-    || /`([^`]+)`/.exec(block.header);
+  const locations = [...block.header.matchAll(/`([^`]+)`/g)];
+  const fileMatch = locations.find((match) => /\.[a-zA-Z0-9]+$/.test(match[1].replace(LINE_REFERENCE, '')))
+    || locations[0];
   const rawLocation = fileMatch ? fileMatch[1] : null;
-  const file = rawLocation ? rawLocation.split(':')[0] : null;
+  const file = rawLocation ? rawLocation.replace(LINE_REFERENCE, '') : null;
 
   const fullText = `${block.header}\n${block.bodyLines.join('\n')}`;
   const citedAc = extractIds(fullText, 'AC');
@@ -108,7 +115,7 @@ function parseFindingBlock(block) {
 // the first line, then one grade per experience criterion:
 //   - (Q1) 3/5, threshold 4 — FAIL — sprites read as noise at 1x
 function parseProductCheck(reviewText) {
-  const declared = /^##\s+Product Check\s*$/m.test(reviewText);
+  const declared = /^##\s+Product Check\s*$/m.test(withoutFencedBlocks(reviewText));
   const section = extractSection(reviewText, 'Product Check');
   const statusMatch = /^\s*(?:-\s*)?(?:\*\*)?(NOT_RUN|RUN)\b/m.exec(section);
   const grades = {};
@@ -240,7 +247,7 @@ function validateSingleReview({
       && !isProductFinding
       && !provedByObservation
       && !finding.citations.coverage_gate
-      && !allowedCycleFiles.has(finding.file)
+      && !allowedCycleFiles.has(scopePath(finding.file))
     ) {
       demotionReasons.push('OUT_OF_CYCLE_SCOPE');
     }
@@ -300,7 +307,7 @@ function validateReview({ spec, review, sentinelReview, previousReview }) {
     // set none: locking to it would put every file out of scope and demote
     // whatever the re-review finds.
     if (prevFindings.length > 0) {
-      allowedCycleFiles = new Set(prevFindings.map((f) => f.file).filter(Boolean));
+      allowedCycleFiles = new Set(prevFindings.flatMap((finding) => finding.file ? [scopePath(finding.file)] : []));
     }
   }
 

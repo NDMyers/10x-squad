@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { extractSection } = require('./handoff-validator');
+const { extractSection, withoutFencedBlocks } = require('./handoff-validator');
 
 function extractSectionByPrefix(markdown, headingPrefix) {
   const lines = markdown.split(/\r?\n/);
@@ -93,23 +93,24 @@ function normalizeStem(filePath) {
 }
 
 function parseFilePlan(spec) {
-  const section = extractSection(spec, 'File Plan (file path + one-line change description each)')
-    || extractSection(spec, 'File Plan')
-    || extractSectionByPrefix(spec, 'File Plan');
+  const prose = withoutFencedBlocks(spec);
+  const section = extractSection(prose, 'File Plan (file path + one-line change description each)')
+    || extractSection(prose, 'File Plan')
+    || extractSectionByPrefix(prose, 'File Plan');
   const files = extractFilesFromBlock(section);
 
   if (files.length === 0 || /\bappendix\b/i.test(section)) {
     const references = [...section.matchAll(/\bAppendix\s+([A-Za-z]|\d+)\b/gi)]
       .map((match) => match[1].toUpperCase());
-    const headings = [...spec.matchAll(/^##\s+(Appendix\b[^\r\n]*)$/gim)];
+    const headings = [...prose.matchAll(/^##[ \t]+(Appendix\b[^\r\n]*)$/gim)];
     const appendices = headings.map((match) => {
       const start = match.index + match[0].length;
-      const nextHeading = /^##\s+/m.exec(spec.slice(start));
+      const nextHeading = /^##[ \t]+/m.exec(prose.slice(start));
       const label = /^Appendix\s+([A-Za-z]|\d+)\b/i.exec(match[1]);
       return {
         heading: match[1],
         label: label ? label[1].toUpperCase() : null,
-        body: spec.slice(start, nextHeading ? start + nextHeading.index : undefined),
+        body: prose.slice(start, nextHeading ? start + nextHeading.index : undefined),
       };
     });
     const filePlanAppendices = appendices.filter((entry) => /\bfile plan\b/i.test(entry.heading));
@@ -189,7 +190,7 @@ function verifyBuild({ spec, build, repoRoot, enforceFilePlan = false }) {
   }
 
   const plannedFiles = parseFilePlan(spec);
-  const hasFilePlanSection = /^##\s+File Plan\b/im.test(spec);
+  const hasFilePlanSection = /^##[ \t]+File Plan\b/im.test(withoutFencedBlocks(spec));
   const { citedFiles, supportFiles, allFiles } = parseBuildFiles(build);
   const errors = [];
   const warnings = [];

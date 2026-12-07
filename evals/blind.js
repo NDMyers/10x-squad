@@ -110,7 +110,17 @@ function letterFor(index) {
 }
 
 function pack({ csv, task, out, seed = 1, evalsRoot }) {
-  const root = evalsRoot || path.dirname(path.resolve(csv));
+  const scoresPath = path.join(out, 'scores.csv');
+  if (fs.existsSync(scoresPath)) {
+    const scores = fs.readFileSync(scoresPath, 'utf8');
+    if (scores.trim() && parseCsv(scores).some((row) =>
+      Object.entries(row).some(([field, value]) => field !== 'letter' && value.trim() !== '')
+    )) {
+      throw new Error(`refusing to repack scored output: ${scoresPath}`);
+    }
+  }
+
+  const root = evalsRoot || __dirname;
   const rows = parseCsv(fs.readFileSync(csv, 'utf8')).filter((row) => row.task === task);
   const candidates = [];
   const skipped = [];
@@ -123,11 +133,17 @@ function pack({ csv, task, out, seed = 1, evalsRoot }) {
   if (candidates.length === 0) throw new Error(`no runs of task ${task} have a non-empty final.patch`);
 
   const ordered = shuffle(candidates, seededRandom(seed));
-  fs.mkdirSync(path.join(out, 'packet'), { recursive: true });
+  const packetPath = path.join(out, 'packet');
+  fs.mkdirSync(packetPath, { recursive: true });
+  const packetNames = ordered.map((_, index) => `${letterFor(index)}.patch`);
+  const retained = new Set(packetNames);
+  for (const file of fs.readdirSync(packetPath)) {
+    if (/^[A-Z]+\.patch$/.test(file) && !retained.has(file)) fs.unlinkSync(path.join(packetPath, file));
+  }
   const key = {};
   ordered.forEach(({ row, patch }, index) => {
     const letter = letterFor(index);
-    fs.copyFileSync(patch, path.join(out, 'packet', `${letter}.patch`));
+    fs.copyFileSync(patch, path.join(packetPath, packetNames[index]));
     key[letter] = {
       variant: row.variant,
       rep: Number(row.rep),
@@ -141,7 +157,7 @@ function pack({ csv, task, out, seed = 1, evalsRoot }) {
   fs.writeFileSync(path.join(out, 'JUDGE.md'), JUDGE_BRIEF);
   const header = ['letter', ...RUBRIC_FIELDS, 'would_merge', 'biggest_problem'].join(',');
   const body = Object.keys(key).map((letter) => `${letter},,,,,`).join('\n');
-  fs.writeFileSync(path.join(out, 'scores.csv'), `${header}\n${body}\n`);
+  fs.writeFileSync(scoresPath, `${header}\n${body}\n`);
   return { packed: ordered.length, skipped };
 }
 

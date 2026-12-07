@@ -58,7 +58,7 @@ Options:
   --previous-review <path>
                           Optional prior-cycle review artifact for validate-review
   --project <path>        Project directory for state validation/transition/render-board
-  --format <name>         Board format: ascii | ansi | markdown | json
+  --format <name>         Board format: ascii | ansi | html | markdown | json
   --state <path>          Proposed project.json for transition-project
   --expected-updated-at <timestamp>
                           Current project.json version for transition-project
@@ -101,7 +101,7 @@ function parseInstallOptions(args) {
 
     if (arg === '-d' || arg === '--directory') {
       const directory = args[index + 1];
-      if (!directory) {
+      if (!directory || directory.startsWith('-')) {
         throw new Error(`${arg} requires a path`);
       }
       options.directory = directory;
@@ -111,7 +111,7 @@ function parseInstallOptions(args) {
 
     if (arg === '--harness') {
       const harness = args[index + 1];
-      if (!harness) {
+      if (!harness || harness.startsWith('-')) {
         throw new Error(`${arg} requires a name`);
       }
       options.harness = harness;
@@ -144,6 +144,11 @@ function main(argv) {
     return 0;
   }
 
+  if (['-d', '--directory', '--harness'].includes(command) && (!args[1] || args[1].startsWith('-'))) {
+    console.error(`10x-squad: ${command} requires a ${command === '--harness' ? 'name' : 'path'}`);
+    return 1;
+  }
+
   if (!['install', 'uninstall', ...CONTROL_COMMANDS].includes(command)) {
     console.error(`Unknown command: ${command}`);
     printHelp();
@@ -172,6 +177,9 @@ function main(argv) {
     const result = installTenXSquad({ directory: options.directory, harness: options.harness });
     console.log(`Installed 10x Squad assets (${result.harnesses.join(', ')}) into ${result.targetDirectory}`);
     printShadowWarning(result.shadowed);
+    for (const entrypoint of result.staleEntrypoints) {
+      console.error(`warning: stale 10x-squad entrypoint: ${entrypoint}`);
+    }
     return 0;
   } catch (err) {
     console.error(`10x-squad ${command} failed: ${err.message}`);

@@ -9,6 +9,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 
 const {
   composeVivaldi,
@@ -64,6 +65,41 @@ test('each entrypoint composes in exactly one Model Routing section', () => {
     assert.ok(!body.includes('{{DISPATCH}}'), `${harness} must not leak the dispatch marker`);
   }
 });
+
+for (const [family, mismatch, nativeEnv, foreignEnv, key] of [
+  ['claude', 'NOT_CLAUDE_CODE', { CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli' }, { ANTIGRAVITY_APP_DATA_DIR: 'antigravity-cli' }, 'claude-cli'],
+  ['antigravity', 'NOT_ANTIGRAVITY', { ANTIGRAVITY_APP_DATA_DIR: 'antigravity' }, { CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli' }, 'antigravity-desktop'],
+]) {
+  test(`${family} puts the family guard and one-line redirect before the introduction`, () => {
+    const { body } = frontmatterAndBody(composeVivaldi(family));
+    const guard = body.indexOf('## Startup Surface Guard');
+    const intro = body.indexOf('On first invocation,');
+    assert.ok(guard >= 0 && guard < intro);
+    const guardText = body.slice(guard, body.indexOf('## Model Routing'));
+    const suffix = `runtime/control.js detect-surface --family ${family}`;
+    assert.ok(guardText.includes(`node .10x-squad/${suffix}`));
+    assert.ok(guardText.includes(`Only if the workspace script is absent, use \`node ~/.10x-squad/${suffix}\``));
+    const redirect = guardText.split('\n').find((line) => line.includes(mismatch));
+    assert.match(redirect, /stop and show only: “This is the .* entrypoint\. Use Copilot: `\/agent 10x-squad`, or Codex: `\$10x-squad-vivaldi`\.”$/);
+    assert.match(guardText, /keep the returned harness as `<detected-surface>`, then continue to Vivaldi's introduction/);
+    assert.match(guardText, /Any other outcome → continue to Vivaldi's introduction without a routing key/);
+    assert.match(body, /Unverified surface — before the first resolver call[\s\S]+stop and report `error`, `message`, and `signals`/);
+    assert.match(body, /--harness <detected-surface>/);
+
+    const control = path.join(vivaldiRoot, '..', 'runtime', 'control.js');
+    const detect = (env) => {
+      const result = spawnSync(process.execPath, [control, 'detect-surface', '--family', family], { env, encoding: 'utf8' });
+      assert.equal(result.stderr, '');
+      return { status: result.status, ...JSON.parse(result.stdout) };
+    };
+    const native = detect(nativeEnv);
+    assert.equal(native.status, 0);
+    assert.equal(native.harness, key);
+    const foreign = detect(foreignEnv);
+    assert.equal(foreign.status, 1);
+    assert.equal(foreign.error, mismatch);
+  });
+}
 
 test('shared trace gates invoke the installed deterministic runtime', () => {
   const core = fs.readFileSync(path.join(vivaldiRoot, 'core.md'), 'utf8');

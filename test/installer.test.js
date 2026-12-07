@@ -440,6 +440,57 @@ test('a clean install prints no shadow warning', () => {
   assert.doesNotMatch(result.stderr, /discovery roots/);
 });
 
+test('install warns on a lone stale 10x-squad entrypoint and alongside a current one', (t) => {
+  const workspace = makeTempDir();
+  t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+  const stale = '.github/skills/10x-squad/SKILL.md';
+  const unrelated = '.github/skills/third-party/SKILL.md';
+  for (const file of [stale, unrelated]) {
+    fs.mkdirSync(path.dirname(path.join(workspace, file)), { recursive: true });
+    fs.writeFileSync(path.join(workspace, file), 'Older entrypoint\n');
+  }
+  for (const harness of ['copilot', 'claude']) {
+    const result = runCli(['install', '--harness', harness], workspace);
+    assert.match(result.stderr, /stale 10x-squad entrypoint: \.github\/skills\/10x-squad\/SKILL\.md/);
+    assert.doesNotMatch(result.stderr, /third-party|\.claude\/skills/);
+    assert.equal(fs.readFileSync(path.join(workspace, stale), 'utf8'), 'Older entrypoint\n');
+  }
+});
+
+test('either current family render is recognized in any discovery root', (t) => {
+  const workspace = makeTempDir();
+  t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+  for (const [root, family] of [['.claude', 'antigravity'], ['.agents', 'claude']]) {
+    const file = path.join(workspace, root, 'skills', '10x-squad', 'SKILL.md');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, composeVivaldi(family).replace(/\n/g, '\r\n'));
+  }
+  assert.doesNotMatch(runCli(['install', '--harness', 'codex'], workspace).stderr, /stale 10x-squad entrypoint/);
+});
+
+test('bin value flags reject missing and option-like values without side effects', (t) => {
+  const workspace = makeTempDir();
+  t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+  const cli = (...args) => spawnSync(process.execPath, [cliPath, ...args], { encoding: 'utf8', cwd: workspace });
+  for (const command of ['install', 'uninstall']) {
+    for (const [flag, kind] of [['-d', 'path'], ['--directory', 'path'], ['--harness', 'name']]) {
+      for (const tail of [[], ['--help'], ['-v']]) {
+        const result = cli(command, flag, ...tail);
+        assert.equal(result.status, 1, `${command} ${flag} ${tail.join(' ')}`);
+        assert.ok(result.stderr.includes(`${flag} requires a ${kind}`), result.stderr);
+      }
+    }
+  }
+  for (const args of [['-d', '--help'], ['--directory', '--help']]) {
+    const result = cli(...args);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /requires a path/);
+  }
+  assert.match(cli('--help').stdout, /^Usage:/);
+  assert.match(cli('install', '--help').stdout, /^Usage:/);
+  assert.deepEqual(fs.readdirSync(workspace), []);
+});
+
 test('uninstall removes every installed asset', () => {
   const workspace = makeTempDir();
   runCli(['install'], workspace);

@@ -7,7 +7,7 @@ const path = require('node:path');
 const { validateHandoff } = require('./handoff-validator');
 const { generateRegistry, loadProjectRecords, transitionProject, validateProject } = require('./project-state');
 const { validateReview } = require('./review-validator');
-const { openDashboard, renderBoard, serveBoard, syncProjectDashboard, toggleUi } = require('./workflow-board');
+const { openDashboard, parseBoardPort, renderBoard, serveBoard, syncProjectDashboard, toggleUi } = require('./workflow-board');
 const { partitionFilePlan, verifyBuild } = require('./build-verifier');
 const { advancePhase } = require('./phase-runner');
 const { recordCost } = require('./cost-recorder');
@@ -26,7 +26,7 @@ function parseHandoffOptions(args) {
     }
 
     const value = args[index + 1];
-    if (!value) {
+    if (!value || value.startsWith('-')) {
       throw new Error(`${arg} requires a path`);
     }
     options[arg.slice(2)] = value;
@@ -47,7 +47,7 @@ function runHandoffValidation(paths) {
   });
 }
 
-function parseNamedPaths(args, required, optional = []) {
+function parseNamedPaths(args, required, optional = [], readers = {}) {
   const options = {};
   const allowed = new Set([...required, ...optional].map((name) => `--${name}`));
 
@@ -57,10 +57,15 @@ function parseNamedPaths(args, required, optional = []) {
     if (!allowed.has(arg)) {
       throw new Error(`Unknown option: ${arg}`);
     }
-    if (!value) {
+    const name = arg.slice(2);
+    if (Object.hasOwn(readers, name)) {
+      options[name] = readers[name](value);
+      continue;
+    }
+    if (!value || value.startsWith('-')) {
       throw new Error(`${arg} requires a path`);
     }
-    options[arg.slice(2)] = value;
+    options[name] = value;
   }
 
   for (const name of required) {
@@ -94,7 +99,7 @@ function parseToggleUiOptions(args) {
       options.mode = 'status';
     } else if (['--mode', '--scope', '--workspace-root', '--project', '--harness', '--repo-root'].includes(arg)) {
       const val = args[i + 1];
-      if (!val) throw new Error(`${arg} requires a value`);
+      if (!val || val.startsWith('-')) throw new Error(`${arg} requires a value`);
       options[arg.slice(2)] = val;
       i += 1;
     } else {
@@ -300,16 +305,19 @@ function main(argv) {
       const options = parseNamedPaths(
         args,
         ['project'],
-        ['port', 'workspace-root', 'repo-root', 'harness']
+        ['port', 'workspace-root', 'repo-root', 'harness'],
+        { port: parseBoardPort }
       );
       serveBoard({
         projectDirectory: options.project,
-        port: options.port ? Number(options.port) : 4100,
+        port: options.port,
         workspaceRoot: options['workspace-root'],
         repoRoot: options['repo-root'],
         harness: options.harness,
       }).then(({ url, port }) => {
         console.log(JSON.stringify({ ok: true, url, port, project: options.project }));
+      }, (error) => {
+        process.exitCode = reportBoardStartupError(error);
       });
       return 0;
     }
@@ -354,9 +362,15 @@ function main(argv) {
     console.log(JSON.stringify({ ok: true, projects: projects.length, output: options.output }));
     return 0;
   } catch (error) {
+    if (command === 'serve-board') return reportBoardStartupError(error);
     console.error(`10x-squad ${command} failed: ${error.message}`);
     return 2;
   }
+}
+
+function reportBoardStartupError(error) {
+  console.log(JSON.stringify({ ok: false, error: error.message }));
+  return 2;
 }
 
 if (require.main === module) {

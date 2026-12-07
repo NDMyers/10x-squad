@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 10x-squad deployment parity & manifest check (finding F1/F7 alarm).
-# Exit code = total failure count across all categories. 0 = fully in sync.
+# Exit 0 = clean, 1 = drift in a checked category, 2 = invalid usage.
 #
 # Categories (different problems, different owners):
 #   SOURCE    source-of-truth invariant: live deploy == installer assets,
@@ -122,7 +122,10 @@ if [ "$MODE" = "all" ]; then
   for dir in "$LIVE_SKILLS"/10x-*/; do
     s="$(basename "$dir")"
     m_up="$(sum "$UPSTREAM/skills/$s/SKILL.md")"
-    if [ "$m_up" = "$(sum "$dir/SKILL.md")" ]; then
+    m_live="$(sum "$dir/SKILL.md")"
+    if [ "$m_up" = "MISSING" ] && [ "$m_live" = "MISSING" ]; then
+      upbad "$s: upstream lags live"
+    elif [ "$m_up" = "$m_live" ]; then
       ok "$s: upstream current"
     elif [ "$m_up" = "MISSING" ]; then
       upbad "$s: absent upstream"
@@ -130,7 +133,8 @@ if [ "$MODE" = "all" ]; then
       upbad "$s: upstream lags live"
     fi
   done
-  if [ "$(sum "$UPSTREAM/agents/10x-squad.agent.md")" = "$(sum "$LIVE_AGENT")" ]; then
+  m_up="$(sum "$UPSTREAM/agents/10x-squad.agent.md")"
+  if [ "$m_up" != "MISSING" ] && [ "$m_up" = "$(sum "$LIVE_AGENT")" ]; then
     ok "Vivaldi: upstream current"
   else
     upbad "Vivaldi: upstream lags live"

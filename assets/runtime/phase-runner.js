@@ -326,6 +326,7 @@ function advancePhase({
     phase: transition.state.phase,
     status: transition.state.status,
     updated_at: transition.state.updated_at,
+    lock_reclaimed: transition.lock_reclaimed,
     registry_updated: registryUpdated,
     gate_result: gateResult,
     build_verification: buildVerification,

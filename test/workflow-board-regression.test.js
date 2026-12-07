@@ -2,11 +2,18 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { once } = require('node:events');
 const test = require('node:test');
+const vm = require('node:vm');
 
-const { inspectProjectBoard, serveBoard } = require('../assets/runtime/workflow-board');
+const workflowBoard = require('../assets/runtime/workflow-board');
+const { inspectProjectBoard, renderHtmlDashboard, serveBoard, syncProjectDashboard } = workflowBoard;
+
+const cliPath = path.resolve(__dirname, '../bin/10x-squad.js');
 
 const spec = `
 ## Summary
@@ -185,15 +192,18 @@ test('invalid telemetry is reported instead of silently discarded', async (t) =>
   }
 });
 
-test('board server ignores its own telemetry writes and still broadcasts project changes', async (t) => {
+test('board server leaves externally seeded telemetry untouched and still broadcasts project changes', async (t) => {
   const { directory, state, now } = createProject(t);
+  inspectProjectBoard(directory);
+  const telemetryPath = path.join(directory, 'telemetry.json');
+  const initialMtime = fs.statSync(telemetryPath).mtimeMs;
+  const initialTelemetry = fs.readFileSync(telemetryPath);
   const { server, url } = await serveBoard({ projectDirectory: directory, port: 0 });
   let reader;
   try {
     const response = await fetch(`${url}/api/board`);
     assert.equal(response.status, 200);
-    const telemetryPath = path.join(directory, 'telemetry.json');
-    const initialMtime = fs.statSync(telemetryPath).mtimeMs;
+    await response.json();
     await new Promise((resolve) => setTimeout(resolve, 200));
     assert.equal(fs.statSync(telemetryPath).mtimeMs, initialMtime);
 
@@ -220,8 +230,185 @@ test('board server ignores its own telemetry writes and still broadcasts project
       }),
     ]).finally(() => clearTimeout(timeout));
     assert.match(event, /"phase":"BUILD"/);
+    assert.equal(fs.statSync(telemetryPath).mtimeMs, initialMtime);
+    assert.deepEqual(fs.readFileSync(telemetryPath), initialTelemetry);
   } finally {
     if (reader) await reader.cancel();
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test('D2 normal HTML and JSON reads never create telemetry; offline sync still writes', async (t) => {
+  const { directory } = createProject(t);
+  const files = fs.readdirSync(directory);
+  const { server, url } = await serveBoard({ projectDirectory: directory, port: 0 });
+  try {
+    assert.match(await (await fetch(url)).text(), /Workflow Monitor/);
+    assert.equal((await (await fetch(`${url}/api/board`)).json()).state.phase, 'REVIEW');
+    assert.deepEqual(fs.readdirSync(directory), files);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+
+  const sync = syncProjectDashboard(directory, { force: true, spawnWatcher: false });
+  assert.match(fs.readFileSync(sync.dashboard_path, 'utf8'), /Workflow Monitor/);
+  assert.match(fs.readFileSync(sync.state_js_path, 'utf8'), /__10X_BOARD_UPDATE/);
+  assert.ok(fs.existsSync(path.join(directory, 'telemetry.json')));
+});
+
+test('D2 fixed HTTP surface rejects missing state and unlisted routes or Hosts', async (t) => {
+  assert.equal(Object.hasOwn(workflowBoard, 'runLiveSimulationOnDisk'), false);
+  const { directory } = createProject(t);
+  const statePath = path.join(directory, 'project.json');
+  const state = fs.readFileSync(statePath);
+  fs.unlinkSync(statePath);
+  const files = fs.readdirSync(directory);
+  await assert.rejects(serveBoard({ projectDirectory: directory, port: 0 }), /Missing project\.json/);
+  assert.deepEqual(fs.readdirSync(directory), files);
+  fs.writeFileSync(statePath, state);
+
+  const { server, port } = await serveBoard({ projectDirectory: directory, port: 0 });
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const request = (url, host, method = 'GET') => new Promise((resolve, reject) => {
+    const headers = host === undefined ? {} : { Host: host };
+    const req = http.request({ host: '127.0.0.1', port, path: url, method, headers, setHost: false }, (res) => {
+      resolve(res.statusCode);
+      res.destroy();
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  assert.equal(server.address().address, '127.0.0.1');
+  assert.ok(port > 0);
+  assert.equal(await request('/', `127.0.0.1:${port}`), 200);
+  assert.equal(await request('/?view=live', `127.0.0.1:${port}`), 200);
+  assert.equal(await request('/api/board', `localhost:${port}`), 200);
+  assert.equal(await request('/api/events', `localhost:${port}`), 200);
+  for (const host of [undefined, `other.invalid:${port}`, 'localhost:0', '127.0.0.1']) {
+    assert.equal(await request('/api/board', host), 403);
+  }
+  assert.equal(await request('/api/simulate', `localhost:${port}`, 'POST'), 404);
+  assert.equal(await request('/unlisted', `localhost:${port}`), 404);
+  assert.equal(fs.existsSync(path.join(directory, 'telemetry.json')), false);
+});
+
+function dashboardClient(html) {
+  const elements = new Map();
+  const element = (id) => {
+    if (!elements.has(id)) {
+      elements.set(id, {
+        style: {},
+        setAttribute() {},
+        removeAttribute() {},
+        querySelector: () => element(`${id}-head`),
+        addEventListener(type, handler) { this[type] = handler; },
+      });
+    }
+    return elements.get(id);
+  };
+  const initialData = /<script id="initial-board" type="application\/json">([^]*?)<\/script>/.exec(html);
+  if (initialData) element('initial-board').textContent = initialData[1];
+  let frame;
+  let nextId = 0;
+  const requests = [];
+  const context = {
+    document: {
+      getElementById: (id) => id.startsWith('comet-') ? null : element(id),
+      querySelector: () => null,
+    },
+    window: { location: { protocol: 'http:' }, addEventListener() {} },
+    performance: { now: () => 0 },
+    requestAnimationFrame: (callback) => { frame = callback; return ++nextId; },
+    cancelAnimationFrame() {},
+    setInterval() {},
+    fetch(url) { requests.push(url); return Promise.resolve(); },
+  };
+  vm.runInNewContext(/<script>([\s\S]+)<\/script>/.exec(html)[1], context);
+  return { context, element, requests, animate: (ms) => frame(ms) };
+}
+
+test('D3 dashboard escapes inert punctuation once on initial render and update', (t) => {
+  const { directory } = createProject(t);
+  const board = inspectProjectBoard(directory);
+  let client;
+  for (const label of ['Initial', 'Refreshed']) {
+    const text = `${label} < 3 > &copy; "team" 'notes'`;
+    const encoded = `${label} &lt; 3 &gt; &amp;copy; &quot;team&quot; &#39;notes&#39;`;
+    board.state.title = text;
+    board.state.next_action = text;
+    board.cards[0].model = text;
+    board.cards[0].agents[0].model = text;
+    board.session_log[0].text = text;
+    if (!client) client = dashboardClient(renderHtmlDashboard(board));
+    else client.context.window.__10X_BOARD_UPDATE(board);
+    const { element } = client;
+
+    assert.equal(element('bottom-summary').innerHTML, encoded);
+    assert.equal(element('win-title').textContent, text);
+    assert.ok(element('pcard-prof-plan').innerHTML.startsWith(`<span class="c-blue">${encoded}</span>`));
+    assert.ok(element('ag-meta-plan-0').innerHTML.includes(`<span class="meta-chip model mono">${encoded}</span>`));
+    assert.ok(element('session-log').innerHTML.includes(`<span title="${encoded}">${encoded}</span>`));
+    assert.match(element('lbl-spec').innerHTML, /<span class="c-muted">/);
+    assert.doesNotMatch(element('cards-row').innerHTML, /onclick=/);
+  }
+  client.element('pcard-plan-head').click();
+  assert.match(client.element('pcard-drawer-plan').className, /collapsed/);
+});
+
+test('D2 simulation animates client-side without making a request', (t) => {
+  const { directory } = createProject(t);
+  const { context, element, requests, animate } = dashboardClient(renderHtmlDashboard(inspectProjectBoard(directory)));
+  context.triggerSimulation();
+  animate(300);
+  assert.equal(element('sim-btn').textContent, 'Running...');
+  assert.match(element('session-log').innerHTML, /Routing task to Plan group/);
+  assert.deepEqual(requests, []);
+});
+
+function serveCli(project, ...port) {
+  return spawnSync(process.execPath, [cliPath, 'serve-board', '--project', project, '--port', ...port], {
+    encoding: 'utf8', timeout: 2500,
+  });
+}
+
+function assertStartupError(result, reason) {
+  assert.ifError(result.error);
+  assert.equal(result.status, 2, result.stderr || result.stdout);
+  assert.equal(result.stderr, '');
+  assert.equal(result.stdout.trim().split('\n').length, 1);
+  const body = JSON.parse(result.stdout);
+  assert.equal(body.ok, false);
+  assert.match(body.error, reason);
+}
+
+test('D9 invalid board ports exit 2 with one JSON diagnostic', async (t) => {
+  const { directory } = createProject(t);
+  for (const token of [undefined, '', ' ', '-1', '1.5', 'non-numeric', '65536', '--help']) {
+    await t.test(`port ${JSON.stringify(token)}`, () => {
+      assertStartupError(serveCli(directory, ...(token === undefined ? [] : [token])), /--port.*integer.*0.*65535/);
+    });
+  }
+  assert.equal(fs.existsSync(path.join(directory, 'telemetry.json')), false);
+});
+
+test('D9 occupied loopback port exits 2 promptly and with no watcher leak', async (t) => {
+  const { directory } = createProject(t);
+  const blocker = http.createServer().listen(0, '127.0.0.1');
+  await once(blocker, 'listening');
+  t.after(() => new Promise((resolve) => blocker.close(resolve)));
+  assertStartupError(serveCli(directory, String(blocker.address().port)), /EADDRINUSE/);
+});
+
+test('serve-board still attempts port 4100 when the port is omitted', async (t) => {
+  const { directory } = createProject(t);
+  let started;
+  try {
+    started = await serveBoard({ projectDirectory: directory });
+  } catch (error) {
+    assert.equal(error.code, 'EADDRINUSE');
+    assert.equal(error.port, 4100);
+    return;
+  }
+  t.after(() => new Promise((resolve) => started.server.close(resolve)));
+  assert.equal(started.port, 4100);
 });

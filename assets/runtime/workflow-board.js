@@ -74,9 +74,11 @@ function loadAndUpdateTelemetry(projectDirectory, state, stats, options = {}) {
     last_loopback: null,
   };
 
-  let previousContent;
-  if (fs.existsSync(telemetryPath)) {
-    previousContent = fs.readFileSync(telemetryPath, 'utf8');
+  const cache = options.telemetryCache;
+  const previousContent = fs.existsSync(telemetryPath) ? fs.readFileSync(telemetryPath, 'utf8') : undefined;
+  if (cache?.value && cache.content === previousContent) {
+    telemetry = cache.value;
+  } else if (previousContent !== undefined) {
     let parsed;
     try {
       parsed = JSON.parse(previousContent);
@@ -197,6 +199,10 @@ function loadAndUpdateTelemetry(projectDirectory, state, stats, options = {}) {
     if (content !== previousContent) {
       fs.writeFileSync(telemetryPath, content);
     }
+  }
+  if (cache) {
+    cache.content = previousContent;
+    cache.value = telemetry;
   }
 
   return telemetry;
@@ -537,6 +543,7 @@ function inspectProjectBoard(projectDirectory, options = {}) {
 
   const telemetry = loadAndUpdateTelemetry(projectDirectory, state, stats, {
     persistTelemetry: options.persistTelemetry !== false,
+    telemetryCache: options.telemetryCache,
   });
 
   const latestVerifyMs = Math.max(
@@ -1908,7 +1915,7 @@ function renderHtmlDashboard(initialBoard) {
     <div class="hud-header">
       <div class="brand-group">
         <span class="brand-tag">10x Squad</span>
-        <span class="project-title" id="win-title">payment-settlement-demo</span>
+        <span class="project-title" id="win-title"></span>
         <span class="project-sub" id="top-banner">Workflow Monitor</span>
       </div>
       <div class="hud-actions">
@@ -2103,8 +2110,9 @@ function renderHtmlDashboard(initialBoard) {
     </div>
   </div>
 
+<script id="initial-board" type="application/json">${safeJson}</script>
 <script>
-  let currentBoard = ${safeJson};
+  let currentBoard = JSON.parse(document.getElementById('initial-board').textContent);
   let liveBoard = JSON.parse(JSON.stringify(currentBoard));
   let lastLiveHash = JSON.stringify(liveBoard);
   let simActive = false;
@@ -2230,6 +2238,12 @@ function renderHtmlDashboard(initialBoard) {
       });
     });
     requestAnimationFrame(stepComets);
+  }
+
+  function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, (char) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    })[char]);
   }
 
   function setHtml(id, html) {
@@ -2405,12 +2419,12 @@ function renderHtmlDashboard(initialBoard) {
 
   function render(board, overrideStageKey) {
     const { state, sharpness, counts, cards, profiles, partition, session_log, timing } = board;
-    document.getElementById('win-title').textContent = state.slug;
+    document.getElementById('win-title').textContent = state.title || state.slug;
 
-    const totalDurStr = timing && timing.total_ms > 0 ? ' &middot; ' + timing.total_label : '';
+    const totalDurStr = timing && timing.total_ms > 0 ? ' &middot; ' + escapeHtml(timing.total_label) : '';
     setHtml(
       'top-banner',
-      counts.total_agents + ' agents &middot; ' + (counts.acceptance_criteria + counts.constraints) + ' rules' + totalDurStr
+      escapeHtml(counts.total_agents) + ' agents &middot; ' + escapeHtml(counts.acceptance_criteria + counts.constraints) + ' rules' + totalDurStr
     );
 
     const isPlan = ['TRIAGE', 'DELIBERATE', 'INTAKE', 'PLAN'].includes(state.phase);
@@ -2418,45 +2432,45 @@ function renderHtmlDashboard(initialBoard) {
     const isDone = state.phase === 'DELIVER' || state.status === 'complete';
 
     const nl = (timing && timing.non_linear) || { active: false, total_loops: 0, cycles: { plan: 1, build: 1, verify: 1 } };
-    setHtml('kpi-phase', nl.active ? state.phase + ' <span class="c-amber">↺</span>' : state.phase);
+    setHtml('kpi-phase', escapeHtml(state.phase) + (nl.active ? ' <span class="c-amber">↺</span>' : ''));
     setHtml(
       'kpi-phase-sub',
       nl.active
-        ? '↺ ' + (nl.reason || 'rework') + ' (Cycle ' + (nl.cycles.build || 2) + ')'
+        ? '↺ ' + escapeHtml(nl.reason || 'rework') + ' (Cycle ' + escapeHtml(nl.cycles.build || 2) + ')'
         : nl.total_loops > 0
-          ? nl.total_loops + ' rework loop(s) resolved'
+          ? escapeHtml(nl.total_loops) + ' rework loop(s) resolved'
           : 'linear pass'
     );
 
     setHtml(
       'kpi-bottleneck',
       timing && timing.bottleneck_stage
-        ? '<span class="c-amber">' + timing.bottleneck_stage_label + '</span>'
+        ? '<span class="c-amber">' + escapeHtml(timing.bottleneck_stage_label) + '</span>'
         : '—'
     );
     setHtml(
       'kpi-stage-times',
       timing
-        ? 'P ' + timing.plan_label + ' · B ' + timing.build_label + ' · V ' + timing.verify_label
+        ? 'P ' + escapeHtml(timing.plan_label) + ' · B ' + escapeHtml(timing.build_label) + ' · V ' + escapeHtml(timing.verify_label)
         : 'Plan — · Build — · Verify —'
     );
 
     setHtml('kpi-sharpness', sharpness.overall.toFixed(2) + ' (' + (sharpness.overall >= 0.8 ? 'Sharp' : 'Split') + ')');
-    setHtml('kpi-agents', counts.completed_agents + ' / ' + counts.total_agents);
+    setHtml('kpi-agents', escapeHtml(counts.completed_agents) + ' / ' + escapeHtml(counts.total_agents));
     setHtml(
       'kpi-slowest-agent',
-      timing && timing.bottleneck_agent ? 'slowest: ' + timing.bottleneck_agent_label : 'slowest: —'
+      timing && timing.bottleneck_agent ? 'slowest: ' + escapeHtml(timing.bottleneck_agent_label) : 'slowest: —'
     );
     setHtml(
       'kpi-review',
       sharpness.demoted_blocking > 0
-        ? sharpness.verified_blocking + ' Blocking · ' + sharpness.demoted_blocking + ' Demoted'
-        : sharpness.verified_blocking + ' Blocking'
+        ? escapeHtml(sharpness.verified_blocking) + ' Blocking · ' + escapeHtml(sharpness.demoted_blocking) + ' Demoted'
+        : escapeHtml(sharpness.verified_blocking) + ' Blocking'
     );
     setHtml(
       'kpi-loops',
       nl.total_loops > 0
-        ? '<span class="c-amber">↺ ' + nl.total_loops + ' rework loop' + (nl.total_loops === 1 ? '' : 's') + '</span>'
+        ? '<span class="c-amber">↺ ' + escapeHtml(nl.total_loops) + ' rework loop' + (nl.total_loops === 1 ? '' : 's') + '</span>'
         : '0 rework loops'
     );
 
@@ -2504,52 +2518,57 @@ function renderHtmlDashboard(initialBoard) {
     if (cardsRow && cardsRow._mountKey !== mountKey) {
       cardsRow._mountKey = mountKey;
       cardsRow.innerHTML = cards.map((c) => {
+        const id = escapeHtml(c.id);
         const agents = c.agents || [];
         const agentRows = agents.map((ag, aIdx) =>
-          '<div class="agent-item" id="ag-item-' + c.id + '-' + aIdx + '">' +
+          '<div class="agent-item" id="ag-item-' + id + '-' + aIdx + '">' +
             '<div class="agent-item-top">' +
-              '<span class="agent-name-wrap"><i class="status-dot" id="ag-dot-' + c.id + '-' + aIdx + '"></i>' + ag.name + '</span>' +
+              '<span class="agent-name-wrap"><i class="status-dot" id="ag-dot-' + id + '-' + aIdx + '"></i>' + escapeHtml(ag.name) + '</span>' +
               '<span class="ag-right-meta">' +
-                '<span class="ag-dur-pill mono" id="ag-dur-' + c.id + '-' + aIdx + '">—</span>' +
-                '<span class="mono c-muted" id="ag-pct-' + c.id + '-' + aIdx + '">0%</span>' +
+                '<span class="ag-dur-pill mono" id="ag-dur-' + id + '-' + aIdx + '">—</span>' +
+                '<span class="mono c-muted" id="ag-pct-' + id + '-' + aIdx + '">0%</span>' +
               '</span>' +
             '</div>' +
-            '<div class="agent-role" id="ag-role-' + c.id + '-' + aIdx + '"></div>' +
-            '<div class="agent-meta-row" id="ag-meta-' + c.id + '-' + aIdx + '"></div>' +
-            '<div class="agent-mini-track"><div class="agent-mini-fill" id="ag-bar-' + c.id + '-' + aIdx + '" style="width:0%"></div></div>' +
-            '<div class="agent-task" id="ag-task-' + c.id + '-' + aIdx + '"></div>' +
+            '<div class="agent-role" id="ag-role-' + id + '-' + aIdx + '"></div>' +
+            '<div class="agent-meta-row" id="ag-meta-' + id + '-' + aIdx + '"></div>' +
+            '<div class="agent-mini-track"><div class="agent-mini-fill" id="ag-bar-' + id + '-' + aIdx + '" style="width:0%"></div></div>' +
+            '<div class="agent-task" id="ag-task-' + id + '-' + aIdx + '"></div>' +
           '</div>'
         ).join('');
 
         return (
-          '<div class="phase-card" id="pcard-' + c.id + '">' +
-            '<div class="card-head" onclick="toggleGroup(\\'' + c.id + '\\')">' +
+          '<div class="phase-card" id="pcard-' + id + '">' +
+            '<div class="card-head">' +
               '<div class="card-top-line">' +
                 '<div class="card-title-group">' +
-                  '<i class="status-dot" id="pcard-dot-' + c.id + '"></i>' +
-                  '<span class="card-title">' + c.title + '</span>' +
+                  '<i class="status-dot" id="pcard-dot-' + id + '"></i>' +
+                  '<span class="card-title">' + escapeHtml(c.title) + '</span>' +
                   '<span class="agent-count-pill">' + agents.length + (agents.length === 1 ? ' agent' : ' agents') + '</span>' +
-                  '<span class="cycle-pill mono" id="pcard-cycle-' + c.id + '" style="display:none"></span>' +
+                  '<span class="cycle-pill mono" id="pcard-cycle-' + id + '" style="display:none"></span>' +
                 '</div>' +
                 '<div class="card-right-meta">' +
-                  '<span class="dur-pill mono" id="pcard-dur-' + c.id + '">—</span>' +
-                  '<span class="mono" id="pcard-pct-' + c.id + '">0%</span>' +
-                  '<span class="chevron" id="pcard-chev-' + c.id + '">▾</span>' +
+                  '<span class="dur-pill mono" id="pcard-dur-' + id + '">—</span>' +
+                  '<span class="mono" id="pcard-pct-' + id + '">0%</span>' +
+                  '<span class="chevron" id="pcard-chev-' + id + '">▾</span>' +
                 '</div>' +
               '</div>' +
-              '<div class="card-profile-line mono" id="pcard-prof-' + c.id + '"></div>' +
-              '<div class="card-bar-track"><div class="card-bar-fill" id="pcard-bar-' + c.id + '" style="width:0%"></div></div>' +
+              '<div class="card-profile-line mono" id="pcard-prof-' + id + '"></div>' +
+              '<div class="card-bar-track"><div class="card-bar-fill" id="pcard-bar-' + id + '" style="width:0%"></div></div>' +
               '<div class="card-summary-line">' +
-                '<span id="pcard-detail-' + c.id + '"></span>' +
-                '<span class="mono" id="pcard-badge-' + c.id + '"></span>' +
+                '<span id="pcard-detail-' + id + '"></span>' +
+                '<span class="mono" id="pcard-badge-' + id + '"></span>' +
               '</div>' +
             '</div>' +
-            '<div class="agent-drawer" id="pcard-drawer-' + c.id + '">' +
+            '<div class="agent-drawer" id="pcard-drawer-' + id + '">' +
               agentRows +
             '</div>' +
           '</div>'
         );
       }).join('');
+      for (const { id } of cards) {
+        document.getElementById('pcard-' + id).querySelector('.card-head')
+          .addEventListener('click', () => toggleGroup(id));
+      }
     }
 
     cards.forEach((c) => {
@@ -2597,7 +2616,7 @@ function renderHtmlDashboard(initialBoard) {
       if (profEl) {
         setHtml(
           'pcard-prof-' + c.id,
-          '<span class="c-blue">' + c.model + '</span> &middot; ' + c.effort + ' &middot; ' + (c.tier || state.tier)
+          '<span class="c-blue">' + escapeHtml(c.model) + '</span> &middot; ' + escapeHtml(c.effort) + ' &middot; ' + escapeHtml(c.tier || state.tier)
         );
       }
       const barEl = document.getElementById('pcard-bar-' + c.id);
@@ -2637,13 +2656,13 @@ function renderHtmlDashboard(initialBoard) {
         if (agMeta) {
           const cycChip =
             (ag.cycle || 1) > 1
-              ? '<span class="meta-chip mono" style="color:var(--amber);border-color:rgba(210,153,34,0.4)">↺ cycle ' + ag.cycle + '</span>'
+              ? '<span class="meta-chip mono" style="color:var(--amber);border-color:rgba(210,153,34,0.4)">↺ cycle ' + escapeHtml(ag.cycle) + '</span>'
               : '';
           setHtml(
             'ag-meta-' + c.id + '-' + aIdx,
-            '<span class="meta-chip model mono">' + ag.model + '</span>' +
-              '<span class="meta-chip mono">reasoning: ' + ag.effort + '</span>' +
-              '<span class="meta-chip mono">tier: ' + (ag.tier || state.tier) + '</span>' +
+            '<span class="meta-chip model mono">' + escapeHtml(ag.model) + '</span>' +
+              '<span class="meta-chip mono">reasoning: ' + escapeHtml(ag.effort) + '</span>' +
+              '<span class="meta-chip mono">tier: ' + escapeHtml(ag.tier || state.tier) + '</span>' +
               cycChip
           );
         }
@@ -2657,11 +2676,11 @@ function renderHtmlDashboard(initialBoard) {
     if (sharpness.submitted_blocking > 0) {
       setHtml(
         'bottom-summary',
-        sharpness.verified_blocking + ' of ' + sharpness.submitted_blocking +
-          ' blocking kept (' + sharpness.demoted_blocking + ' demoted)'
+        escapeHtml(sharpness.verified_blocking) + ' of ' + escapeHtml(sharpness.submitted_blocking) +
+          ' blocking kept (' + escapeHtml(sharpness.demoted_blocking) + ' demoted)'
       );
     } else {
-      setHtml('bottom-summary', state.next_action || 'All checks passed · Ready for review');
+      setHtml('bottom-summary', escapeHtml(state.next_action || 'All checks passed · Ready for review'));
     }
     const vTag = document.getElementById('verdict-tag');
     if (vTag) vTag.textContent = sharpness.effective_verdict || 'APPROVE';
@@ -2669,14 +2688,14 @@ function renderHtmlDashboard(initialBoard) {
     const logs = session_log || [];
     const logHtml = logs.map((row, idx) =>
       '<div class="log-line' + (idx === logs.length - 1 ? ' latest' : '') + '">' +
-        '<span class="c-muted mono">' + row.time + '</span>' +
-        '<span class="mono" style="color:var(--text-main);font-weight:500">' + row.actor + '</span>' +
-        '<span>' + row.text + '</span>' +
+        '<span class="c-muted mono">' + escapeHtml(row.time) + '</span>' +
+        '<span class="mono" style="color:var(--text-main);font-weight:500" title="' + escapeHtml(row.actor) + '">' + escapeHtml(row.actor) + '</span>' +
+        '<span title="' + escapeHtml(row.text) + '">' + escapeHtml(row.text) + '</span>' +
       '</div>'
     ).join('');
     setHtml('session-log', logHtml);
 
-    setHtml('cmd-line', state.phase + ' · ' + (sharpness.effective_verdict || 'APPROVE'));
+    setHtml('cmd-line', escapeHtml(state.phase) + ' · ' + escapeHtml(sharpness.effective_verdict || 'APPROVE'));
 
     applyStageVisuals(overrideStageKey || stageKeyFromPhase(state.phase, state.status, timing));
   }
@@ -2689,10 +2708,6 @@ function renderHtmlDashboard(initialBoard) {
       btn.disabled = true;
       btn.textContent = 'Running...';
     }
-    if (window.location && window.location.protocol.startsWith('http')) {
-      fetch('/api/simulate', { method: 'POST' }).catch(() => {});
-    }
-
     const allLogs = [
       { at: 0.1, time: '00:00.12', actor: 'vivaldi',         role: 'thinker',  text: 'Routing task to Plan group (Einstein + Peter)' },
       { at: 0.8, time: '00:00.84', actor: 'einstein',        role: 'thinker',  text: 'brief.md complete (38s) · synthesized decisions D1..D3' },
@@ -3122,182 +3137,31 @@ function renderBoard(projectDirectory, options = {}) {
   if (format === 'ascii') {
     return renderAsciiBoard(board);
   }
-  throw new Error(`Unknown board format: ${format}`);
+  throw new Error(`Unknown board format: ${format}. Accepted formats: ascii, ansi, html, markdown, json`);
 }
 
-function runLiveSimulationOnDisk(projectDirectory) {
-  const slug = path.basename(projectDirectory);
-  const brief = [
-    '## Decision Table',
-    '| ID | Decision | Rationale |',
-    '|----|----------|-----------|',
-    '| D1 | Scope payment queries to authenticated tenant. | Prevent cross-tenant IDOR. |',
-    '| D2 | Compute monetary totals using BigDecimal. | Eliminate IEEE-754 float drift. |',
-    '| D3 | Enforce idempotency keys on payment mutations. | Prevent double-charge on retry. |',
-    '',
-  ].join('\n');
-
-  const spec = [
-    '## Summary',
-    'Tenant-scoped, idempotent payment execution service.',
-    '',
-    '## Architecture',
-    'Implements D1, D2, and D3 across the payment controller and service boundaries.',
-    '',
-    '## File Plan (file path + one-line change description each)',
-    '- `app/services/payment_executor.rb` — Tenant-scoped BigDecimal execution',
-    '- `app/controllers/payments_controller.rb` — Idempotency key guard',
-    '- `spec/services/payment_executor_spec.rb` — Regression coverage for AC1-AC3',
-    '',
-    '## Acceptance Criteria',
-    '1. (AC1 ← D1) Queries scope Payment records by current_tenant.id.',
-    '2. (AC2 ← D2) Monetary totals use BigDecimal with bankers rounding.',
-    '3. (AC3 ← D3) Duplicate idempotency_key returns cached settlement.',
-    '',
-    '## Constraints',
-    '1. (K1 ← D1) MUST NOT query Payment by bare id without tenant scope.',
-    '2. (K2 ← D2) MUST NOT call to_f on invoice or payment amounts.',
-    '3. (K3 ← D3) MUST NOT mutate settlement state outside a DB transaction lock.',
-    '',
-    '## Edge Cases',
-    '1. Concurrent retry with identical idempotency_key waits on row lock.',
-    '',
-    '## Sensitive Surface',
-    '- payments/money-math — `app/services/payment_executor.rb`',
-    '',
-  ].join('\n');
-
-  const build = [
-    '## Changelist',
-    '- `app/services/payment_executor.rb` (AC1, AC2, K1, K2, K3 ← D1, D2, D3) — Tenant-scoped BigDecimal payment execution.',
-    '- `app/controllers/payments_controller.rb` (AC3 ← D3) — Enforces idempotency header.',
-    '- `spec/services/payment_executor_spec.rb` (AC1, AC2, AC3) — Covers tenant isolation and idempotency.',
-    '',
-  ].join('\n');
-
-  const reviewWithNitpicks = [
-    '## Lint Check',
-    'Reused Linus clean rubocop_changed_lines output.',
-    '',
-    '## Coverage Check',
-    'Delegated to parallel Ralph verification (94.2%).',
-    '',
-    '## Verdict: REQUEST_CHANGES',
-    '',
-    '## Findings',
-    '1. **[MAJOR]** — Style preference — `app/services/payment_executor.rb`',
-    '   Consider renaming `execute_payment` to `perform_payment_settlement` for stylistic consistency.',
-    '',
-    '2. **[MAJOR]** — Subjective helper extraction — `app/controllers/payments_controller.rb`',
-    '   Extract header lookup into a private helper method.',
-    '',
-    '## Summary',
-    'Two ungrounded stylistic suggestions that validate-review deterministically demotes to MINOR -> APPROVE.',
-    '',
-  ].join('\n');
-
-  const writeState = (phase, status, nextAction, artifacts) => {
-    fs.writeFileSync(
-      path.join(projectDirectory, 'project.json'),
-      `${JSON.stringify(
-        {
-          schema_version: 1,
-          slug,
-          title: slug.replaceAll('-', ' '),
-          tier: 'standard_ambiguous',
-          status,
-          phase,
-          updated_at: new Date().toISOString(),
-          next_action: nextAction,
-          unresolved_questions: [],
-          artifacts,
-        },
-        null,
-        2
-      )}\n`
-    );
-  };
-
-  fs.mkdirSync(projectDirectory, { recursive: true });
-  fs.writeFileSync(path.join(projectDirectory, 'CONTEXT.md'), `# ${slug}\n`);
-  fs.writeFileSync(path.join(projectDirectory, 'brief.md'), brief);
-  writeState('PLAN', 'active', 'Peter compiling spec.md with AC# and K# constraints', {
-    context: 'CONTEXT.md',
-    brief: 'brief.md',
-  });
-
-  setTimeout(() => {
-    fs.writeFileSync(path.join(projectDirectory, 'spec.md'), spec);
-    fs.writeFileSync(
-      path.join(projectDirectory, 'gate-plan.json'),
-      `${JSON.stringify(validateHandoff({ brief, spec }))}\n`
-    );
-    writeState('BUILD', 'active', 'Linus implementing 3 files in isolated builder lane', {
-      context: 'CONTEXT.md',
-      brief: 'brief.md',
-      spec: 'spec.md',
-      gate_plan: 'gate-plan.json',
-    });
-  }, 1500);
-
-  setTimeout(() => {
-    fs.writeFileSync(path.join(projectDirectory, 'build.md'), build);
-    fs.writeFileSync(
-      path.join(projectDirectory, 'gate-build.json'),
-      `${JSON.stringify(validateHandoff({ brief, spec, build }))}\n`
-    );
-    writeState('REVIEW', 'active', 'Parallel verify wave: Cobalt || Sentinel || Ralph', {
-      context: 'CONTEXT.md',
-      brief: 'brief.md',
-      spec: 'spec.md',
-      gate_plan: 'gate-plan.json',
-      build: 'build.md',
-      gate_build: 'gate-build.json',
-    });
-  }, 3200);
-
-  setTimeout(() => {
-    fs.writeFileSync(path.join(projectDirectory, 'review.md'), reviewWithNitpicks);
-    fs.writeFileSync(path.join(projectDirectory, 'tests.md'), '## Verdict: ALL_PASS\n');
-    writeState('TEST', 'active', 'validate-review demoted 2/2 unprovable nitpicks -> APPROVE', {
-      context: 'CONTEXT.md',
-      brief: 'brief.md',
-      spec: 'spec.md',
-      gate_plan: 'gate-plan.json',
-      build: 'build.md',
-      gate_build: 'gate-build.json',
-      review: 'review.md',
-      tests: 'tests.md',
-    });
-  }, 4800);
-
-  setTimeout(() => {
-    writeState('DELIVER', 'complete', null, {
-      context: 'CONTEXT.md',
-      brief: 'brief.md',
-      spec: 'spec.md',
-      gate_plan: 'gate-plan.json',
-      build: 'build.md',
-      gate_build: 'gate-build.json',
-      review: 'review.md',
-      tests: 'tests.md',
-    });
-  }, 6200);
+function parseBoardPort(value) {
+  const port = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error(`--port must be an integer from 0 to 65535 (received ${value === undefined ? 'no value' : JSON.stringify(value)})`);
+  }
+  return port;
 }
 
-function serveBoard({ projectDirectory, workspaceRoot, repoRoot, harness, port = 4100 }) {
+async function serveBoard({ projectDirectory, workspaceRoot, repoRoot, harness, port = 4100 }) {
+  const listenPort = parseBoardPort(port);
   const resolvedProjectDir = path.resolve(projectDirectory);
   if (!fs.existsSync(path.join(resolvedProjectDir, 'project.json'))) {
-    runLiveSimulationOnDisk(resolvedProjectDir);
+    throw new Error(`Missing project.json in ${resolvedProjectDir}`);
   }
 
   const clients = new Set();
+  const boardOptions = { workspaceRoot, repoRoot, harness, persistTelemetry: false, telemetryCache: {} };
+  const readBoard = () => inspectProjectBoard(resolvedProjectDir, boardOptions);
   const broadcast = () => {
     let payload;
     try {
-      payload = JSON.stringify(
-        inspectProjectBoard(resolvedProjectDir, { workspaceRoot, repoRoot, harness })
-      );
+      payload = JSON.stringify(readBoard());
     } catch (error) {
       console.error(`10x-squad board update failed: ${error.message}`);
       return;
@@ -3314,9 +3178,17 @@ function serveBoard({ projectDirectory, workspaceRoot, repoRoot, harness, port =
     debounceTimer = setTimeout(broadcast, 25);
   });
 
-  const server = http.createServer((req, res) => {
+  let allowedHosts;
+  const server = http.createServer({ requireHostHeader: false }, (req, res) => {
+    const hosts = req.headersDistinct.host;
+    if (hosts?.length !== 1 || !allowedHosts.has(hosts[0])) {
+      res.writeHead(403).end();
+      return;
+    }
+
+    const pathname = req.url.split('?', 1)[0];
     try {
-      if (req.url === '/api/events') {
+      if (pathname === '/api/events') {
         res.writeHead(200, {
           'Content-Type': 'text/event-stream',
           'Cache-Control': 'no-cache',
@@ -3328,21 +3200,19 @@ function serveBoard({ projectDirectory, workspaceRoot, repoRoot, harness, port =
         return;
       }
 
-      if (req.url === '/api/board') {
-        const board = inspectProjectBoard(resolvedProjectDir, { workspaceRoot, repoRoot, harness });
+      if (pathname === '/api/board') {
+        const board = readBoard();
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify(board));
         return;
       }
 
-      if (req.url === '/api/simulate' && req.method === 'POST') {
-        runLiveSimulationOnDisk(resolvedProjectDir);
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ ok: true }));
+      if (pathname !== '/') {
+        res.writeHead(404).end();
         return;
       }
 
-      const board = inspectProjectBoard(resolvedProjectDir, { workspaceRoot, repoRoot, harness });
+      const board = readBoard();
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(renderHtmlDashboard(board));
     } catch (error) {
@@ -3351,21 +3221,29 @@ function serveBoard({ projectDirectory, workspaceRoot, repoRoot, harness, port =
     }
   });
 
-  server.on('close', () => {
+  function closeWatcher() {
     clearTimeout(debounceTimer);
     watcher.close();
-  });
-  return new Promise((resolve, reject) => {
-    server.on('error', reject);
-    server.listen(Number(port), '127.0.0.1', () => {
-      const address = server.address();
-      resolve({
-        server,
-        port: address.port,
-        url: `http://127.0.0.1:${address.port}`,
+  }
+  server.once('close', closeWatcher);
+  try {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(listenPort, '127.0.0.1', () => {
+        server.removeListener('error', reject);
+        const { port: boundPort } = server.address();
+        allowedHosts = new Set([`127.0.0.1:${boundPort}`, `localhost:${boundPort}`]);
+        resolve();
       });
     });
-  });
+  } catch (error) {
+    server.removeListener('close', closeWatcher);
+    closeWatcher();
+    throw error;
+  }
+
+  const address = server.address();
+  return { server, port: address.port, url: `http://127.0.0.1:${address.port}` };
 }
 
 function uiConfigPaths({ workspaceRoot, env = process.env, homedir = os.homedir() } = {}) {
@@ -3543,7 +3421,7 @@ function syncProjectDashboard(projectDirectory, options = {}) {
   fs.writeFileSync(dashboardPath, html);
   fs.writeFileSync(
     stateJsPath,
-    `window.__10X_BOARD_UPDATE && window.__10X_BOARD_UPDATE(${JSON.stringify(board)});\n`
+    `window.__10X_BOARD_UPDATE && window.__10X_BOARD_UPDATE(JSON.parse(${JSON.stringify(JSON.stringify(board))}));\n`
   );
   if (board.state && board.state.status === 'active' && board.state.phase !== 'DELIVER') {
     ensureProjectWatcher(resolvedProjectDir, options);
@@ -3685,7 +3563,7 @@ module.exports = {
   renderBoard,
   renderHtmlDashboard,
   renderMarkdownBoard,
-  runLiveSimulationOnDisk,
+  parseBoardPort,
   serveBoard,
   syncProjectDashboard,
   toggleUi,
