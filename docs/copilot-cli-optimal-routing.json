@@ -1,0 +1,150 @@
+{
+  "assignments": {
+    "einstein": {
+      "trivial": "claude-haiku-5.5",
+      "lite": "claude-haiku-5.5",
+      "standard_clear": "gpt-6.2-sol",
+      "standard_ambiguous": "gemini-4-neon",
+      "complex": "claude-opus-5.5"
+    },
+    "peter": {
+      "trivial": "claude-haiku-5.5",
+      "lite": "claude-haiku-5.5",
+      "standard_clear": "gpt-6.2-sol",
+      "standard_ambiguous": "gpt-6.2-sol",
+      "complex": "gpt-6.2-sol"
+    },
+    "linus": {
+      "trivial": "gpt-6-luna",
+      "lite": "claude-haiku-5.5",
+      "standard_clear": "gpt-6.2-sol",
+      "standard_ambiguous": "gpt-6.2-sol",
+      "complex": "gpt-6.2-sol"
+    },
+    "cobalt": {
+      "trivial": "claude-haiku-5.5",
+      "lite": "mai-code-2-flash",
+      "standard_clear": "claude-sonnet-5.5",
+      "standard_ambiguous": "claude-sonnet-5.5",
+      "complex": "claude-sonnet-5.5"
+    },
+    "sentinel": {
+      "trivial": "claude-sonnet-5.5",
+      "lite": "gpt-6.2-sol",
+      "standard_clear": "claude-sonnet-5.5",
+      "standard_ambiguous": "claude-sonnet-5.5",
+      "complex": "claude-opus-5.5"
+    },
+    "ralph": {
+      "trivial": "claude-haiku-5.5",
+      "lite": "claude-haiku-5.5",
+      "standard_clear": "claude-haiku-5.5",
+      "standard_ambiguous": "gpt-6.2-sol",
+      "complex": "gpt-6.2-sol"
+    }
+  },
+  "dispatch_settings": {
+    "einstein": {
+      "trivial": { "reasoning_effort": "high", "context_tier": "default" },
+      "lite": { "reasoning_effort": "high", "context_tier": "default" },
+      "standard_clear": { "reasoning_effort": "medium", "context_tier": "default" },
+      "standard_ambiguous": { "reasoning_effort": "xhigh", "context_tier": "default" },
+      "complex": { "reasoning_effort": "high", "context_tier": "default" }
+    },
+    "peter": {
+      "trivial": { "reasoning_effort": "high", "context_tier": "default" },
+      "lite": { "reasoning_effort": "high", "context_tier": "default" },
+      "standard_clear": { "reasoning_effort": "medium", "context_tier": "default" },
+      "standard_ambiguous": { "reasoning_effort": "medium", "context_tier": "default" },
+      "complex": { "reasoning_effort": "high", "context_tier": "default" }
+    },
+    "linus": {
+      "trivial": { "reasoning_effort": "medium", "context_tier": "default" },
+      "lite": { "reasoning_effort": "high", "context_tier": "default" },
+      "standard_clear": { "reasoning_effort": "medium", "context_tier": "default" },
+      "standard_ambiguous": { "reasoning_effort": "high", "context_tier": "default" },
+      "complex": { "reasoning_effort": "high", "context_tier": "default" }
+    },
+    "cobalt": {
+      "trivial": { "reasoning_effort": "high", "context_tier": "default" },
+      "lite": { "reasoning_effort": "high", "context_tier": "default" },
+      "standard_clear": { "reasoning_effort": "high", "context_tier": "default" },
+      "standard_ambiguous": { "reasoning_effort": "high", "context_tier": "default" },
+      "complex": { "reasoning_effort": "high", "context_tier": "default" }
+    },
+    "sentinel": {
+      "trivial": { "reasoning_effort": "high", "context_tier": "default" },
+      "lite": { "reasoning_effort": "high", "context_tier": "default" },
+      "standard_clear": { "reasoning_effort": "high", "context_tier": "default" },
+      "standard_ambiguous": { "reasoning_effort": "high", "context_tier": "default" },
+      "complex": { "reasoning_effort": "high", "context_tier": "default" }
+    },
+    "ralph": {
+      "trivial": { "reasoning_effort": "high", "context_tier": "default" },
+      "lite": { "reasoning_effort": "high", "context_tier": "default" },
+      "standard_clear": { "reasoning_effort": "high", "context_tier": "default" },
+      "standard_ambiguous": { "reasoning_effort": "high", "context_tier": "default" },
+      "complex": { "reasoning_effort": "high", "context_tier": "default" }
+    }
+  },
+  "advisory": {
+    "vivaldi": {
+      "trivial": { "model": "claude-haiku-5.5", "reasoning_effort": "medium" },
+      "lite": { "model": "claude-haiku-5.5", "reasoning_effort": "medium" },
+      "standard_clear": { "model": "gpt-6.2-sol", "reasoning_effort": "medium" },
+      "standard_ambiguous": { "model": "gpt-6.2-sol", "reasoning_effort": "medium" },
+      "complex": { "model": "gpt-6.2-sol", "reasoning_effort": "high" }
+    }
+  },
+  "model_checks": {
+    "mai-code-2-flash": {
+      "display_name": "MAI Code 2 Flash",
+      "status": "verified",
+      "method": "dispatch_smoke_test",
+      "source": "harness",
+      "checked_at": "2026-12-07T08:55:00.000Z"
+    },
+    "gpt-6-luna": {
+      "display_name": "GPT-6 Luna",
+      "status": "verified",
+      "method": "dispatch_smoke_test",
+      "source": "harness",
+      "checked_at": "2026-12-07T08:55:00.000Z"
+    },
+    "claude-haiku-5.5": {
+      "display_name": "Claude Haiku 5.5",
+      "status": "verified",
+      "method": "dispatch_smoke_test",
+      "source": "harness",
+      "checked_at": "2026-12-07T08:55:00.000Z"
+    },
+    "gpt-6.2-sol": {
+      "display_name": "GPT-6.2 Sol",
+      "status": "verified",
+      "method": "dispatch_smoke_test",
+      "source": "harness",
+      "checked_at": "2026-12-07T08:55:00.000Z"
+    },
+    "claude-sonnet-5.5": {
+      "display_name": "Claude Sonnet 5.5",
+      "status": "verified",
+      "method": "dispatch_smoke_test",
+      "source": "harness",
+      "checked_at": "2026-12-07T08:55:00.000Z"
+    },
+    "gemini-4-neon": {
+      "display_name": "Gemini 4 Neon",
+      "status": "verified",
+      "method": "dispatch_smoke_test",
+      "source": "harness",
+      "checked_at": "2026-12-07T08:55:00.000Z"
+    },
+    "claude-opus-5.5": {
+      "display_name": "Claude Opus 5.5",
+      "status": "verified",
+      "method": "dispatch_smoke_test",
+      "source": "harness",
+      "checked_at": "2026-12-07T08:55:00.000Z"
+    }
+  }
+}
