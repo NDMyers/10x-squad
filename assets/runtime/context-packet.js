@@ -86,8 +86,16 @@ function toPosix(relPath) {
   return relPath.split(path.sep).join('/').replace(/^\.\//, '');
 }
 
+function canonicalRealpath(p) {
+  return typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(p) : fs.realpathSync(p);
+}
+
+function normalizePathCase(p) {
+  return process.platform === 'win32' ? p.toLowerCase() : p;
+}
+
 function isInsideRoot(realRoot, targetRealPath) {
-  const rel = path.relative(realRoot, targetRealPath);
+  const rel = path.relative(normalizePathCase(realRoot), normalizePathCase(targetRealPath));
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 }
 
@@ -95,7 +103,7 @@ function nearestExistingRealpath(targetPath) {
   let current = targetPath;
   while (true) {
     try {
-      return fs.realpathSync(current);
+      return canonicalRealpath(current);
     } catch {
       const parent = path.dirname(current);
       if (parent === current) return null;
@@ -132,7 +140,7 @@ function validateRelativeWithinRoot(realRoot, relPath, { trim = false } = {}) {
   if (lstat !== null) {
     let resolvedReal;
     try {
-      resolvedReal = fs.realpathSync(candidate);
+      resolvedReal = canonicalRealpath(candidate);
     } catch {
       return { ok: false, reason: 'unresolvable symlink' };
     }
@@ -181,7 +189,7 @@ function validateDirectory(dirPath, code, label) {
   }
   let real;
   try {
-    real = fs.realpathSync(resolved);
+    real = canonicalRealpath(resolved);
   } catch (error) {
     return { ok: false, error: { code, message: `${label} cannot be resolved: ${error.message}` } };
   }
@@ -206,7 +214,7 @@ function resolveProjectArtifactPath(realProjectDir, explicitPath, defaultName) {
   }
   let realFile;
   try {
-    realFile = fs.realpathSync(candidate);
+    realFile = canonicalRealpath(candidate);
   } catch {
     return { ok: false, error: { code: 'UNSAFE_ARTIFACT_PATH', message: `Unresolvable symlink: ${candidate}` } };
   }
@@ -229,7 +237,7 @@ function safeWritePacket(realProjectDir, filename, content) {
   }
   if (lstat !== null) {
     if (lstat.isSymbolicLink()) {
-      const realTarget = fs.realpathSync(target);
+      const realTarget = canonicalRealpath(target);
       if (!isInsideRoot(realProjectDir, realTarget)) {
         throw new Error(`Refusing to write through symlink outside project directory: ${filename}`);
       }
@@ -387,7 +395,7 @@ function safeGitEnv(configPairs = []) {
   env.LC_ALL = 'C';
   env.GIT_CONFIG_NOSYSTEM = '1';
   env.GIT_ATTR_NOSYSTEM = '1';
-  env.GIT_CONFIG_GLOBAL = '/dev/null';
+  env.GIT_CONFIG_GLOBAL = process.platform === 'win32' ? 'NUL' : '/dev/null';
   if (configPairs.length > 0) {
     env.GIT_CONFIG_COUNT = String(configPairs.length);
     configPairs.forEach(([key, value], index) => {
@@ -503,14 +511,14 @@ function validateGitRepository(realRepoRoot) {
       },
     };
   }
-  const toplevelReal = fs.realpathSync(top.stdout.trim());
+  const toplevelReal = canonicalRealpath(top.stdout.trim());
   if (!isInsideRoot(toplevelReal, realRepoRoot)) {
     return {
       ok: false,
       error: { code: 'INVALID_REPO_ROOT', message: 'Repository root does not belong to resolved git worktree' },
     };
   }
-  if (realRepoRoot !== toplevelReal) {
+  if (normalizePathCase(realRepoRoot) !== normalizePathCase(toplevelReal)) {
     return {
       ok: false,
       error: {
@@ -1634,7 +1642,10 @@ module.exports = {
   REVIEW_PACKET_FILE,
   compileBuildPacket,
   compileReviewPacket,
+  escapeControlChars,
   extractSensitiveFiles,
+  formatMarkdownCodeSpan,
+  formatMarkdownTableText,
   hasSensitiveSurface,
   parseUnifiedDiff,
   scanLineSinks,

@@ -15,6 +15,9 @@ const {
   REVIEW_PACKET_FILE,
   compileBuildPacket,
   compileReviewPacket,
+  escapeControlChars,
+  formatMarkdownCodeSpan,
+  formatMarkdownTableText,
   scanLineSinks,
 } = require('../assets/runtime/context-packet');
 const { advancePhase } = require('../assets/runtime/phase-runner');
@@ -177,7 +180,7 @@ test('AC1: compileBuildPacket generates deterministic build-packet.md with inven
 
   const first = compileBuildPacket({ projectDirectory: project, repoRoot: repo });
   assert.equal(first.ok, true, JSON.stringify(first));
-  assert.equal(first.artifact_path, fs.realpathSync(path.join(project, BUILD_PACKET_FILE)));
+  assert.equal(first.artifact_path, fs.realpathSync.native(path.join(project, BUILD_PACKET_FILE)));
   assert.equal(first.markdown, undefined);
   assert.equal(first.sensitive_surface, true);
   assert.deepEqual(first.file_plan.existing, ['src/app.js']);
@@ -511,13 +514,13 @@ test('AC1, AC2, AC3, AC8: installed runtime emits packets through both commands 
   };
 
   const toBuild = cli('advance-phase', '--to', 'BUILD');
-  assert.equal(toBuild.packet.artifact_path, fs.realpathSync(path.join(project, BUILD_PACKET_FILE)));
+  assert.equal(toBuild.packet.artifact_path, fs.realpathSync.native(path.join(project, BUILD_PACKET_FILE)));
   const buildBytes = fs.readFileSync(toBuild.packet.artifact_path);
   assert.deepEqual(fs.readFileSync(cli('build-packet').artifact_path), buildBytes);
 
   const toReview = cli('advance-phase', '--to', 'REVIEW', '--base', baseSha);
   assert.equal(toReview.packet.base_sha, baseSha);
-  assert.equal(toReview.packet.artifact_path, fs.realpathSync(path.join(project, REVIEW_PACKET_FILE)));
+  assert.equal(toReview.packet.artifact_path, fs.realpathSync.native(path.join(project, REVIEW_PACKET_FILE)));
   const explicitBytes = fs.readFileSync(toReview.packet.artifact_path);
   const explicit = cli('review-packet', '--base', baseSha);
   assert.equal(explicit.base_sha, baseSha);
@@ -536,8 +539,8 @@ test('AC1, AC2, AC3, AC8: installed runtime emits packets through both commands 
 test('K1 regression: repo .git/config filter.evil.clean + .gitattributes never executes during compileReviewPacket', () => {
   const { repo, baseSha } = createFixtureRepo();
   const markerDir = makeTempDir('tenx-filter-marker-');
-  const filterMarker = path.join(markerDir, 'filter-pwned.txt');
-  const diffMarker = path.join(markerDir, 'diff-pwned.txt');
+  const filterMarker = path.join(markerDir, 'filter-pwned.txt').replace(/\\/g, '/');
+  const diffMarker = path.join(markerDir, 'diff-pwned.txt').replace(/\\/g, '/');
 
   // Configure malicious clean/smudge/process filter (even with required=true) and custom diff driver
   git(repo, ['config', 'filter.evil.clean', `sh -c 'echo filter-pwned > "${filterMarker}"; cat'`]);
@@ -567,9 +570,9 @@ test('K1 regression: repo .git/config filter.evil.clean + .gitattributes never e
 test('AC4, K2 regression: untracked files use -z (no C-quoting), nested repos/oversized/project-dir entries are disclosed in elisions with complete_diff_in_packet=false', () => {
   const { repo, baseSha } = createFixtureRepo();
 
-  // 1. Untracked filename containing a literal tab character
-  const tabRelPath = 'src/tab\tfile.js';
-  fs.writeFileSync(path.join(repo, tabRelPath), 'const x = eval(userInput);\n');
+  // 1. Untracked filename Git would C-quote without -z
+  const specialRelPath = process.platform === 'win32' ? 'src/café file.js' : 'src/tab\tfile.js';
+  fs.writeFileSync(path.join(repo, specialRelPath), 'const x = eval(userInput);\n');
 
   // 2. Nested git repository directory (reported by git ls-files as 'nested-repo/')
   const nestedRepo = path.join(repo, 'nested-repo');
@@ -582,8 +585,8 @@ test('AC4, K2 regression: untracked files use -z (no C-quoting), nested repos/ov
   const nestedOnly = compileReviewPacket({ projectDirectory: nestedOnlyProject, repoRoot: repo, base: baseSha });
   assert.equal(nestedOnly.ok, true, JSON.stringify(nestedOnly));
   assert.ok(
-    nestedOnly.sink_hits.some((entry) => entry.path === tabRelPath && entry.tags.includes('eval@L1')),
-    `expected tab filename sink hit, got: ${JSON.stringify(nestedOnly.sink_hits)}`
+    nestedOnly.sink_hits.some((entry) => entry.path === specialRelPath && entry.tags.includes('eval@L1')),
+    `expected sink hit for ${JSON.stringify(specialRelPath)}, got: ${JSON.stringify(nestedOnly.sink_hits)}`
   );
   assert.deepEqual(nestedOnly.elisions.map((e) => e.path), ['nested-repo/']);
   assert.equal(nestedOnly.complete_diff_in_packet, false);
@@ -764,8 +767,8 @@ test('Cobalt MINOR #1 & #3 regression: broadened secret-token-literal cues witho
 test('Sentinel Cycle 2 MAJOR #1 (K1): filter/diff driver subsection containing "=" is neutralized via GIT_CONFIG_COUNT and never executes', () => {
   const { repo, baseSha } = createFixtureRepo();
   const markerDir = makeTempDir('tenx-filter-eq-marker-');
-  const filterMarker = path.join(markerDir, 'filter-eq-pwned.txt');
-  const diffMarker = path.join(markerDir, 'diff-eq-pwned.txt');
+  const filterMarker = path.join(markerDir, 'filter-eq-pwned.txt').replace(/\\/g, '/');
+  const diffMarker = path.join(markerDir, 'diff-eq-pwned.txt').replace(/\\/g, '/');
 
   // Append [filter "a=b"] and [diff "x=y"] directly to .git/config (subsection names contain '=')
   fs.appendFileSync(
@@ -805,15 +808,23 @@ test('Sentinel Cycle 2 MAJOR #1 (K1): filter/diff driver subsection containing "
 });
 
 test('Sentinel Cycle 2 MINOR #2 (K2): control chars, backticks, and table pipes in file paths are escaped in Markdown tables, code spans, and Elided bullets', () => {
-  const { repo, baseSha } = createFixtureRepo();
-
-  // Untracked text file with tab, backtick, pipe, and a sink hit
   const weirdTextPath = 'src/a`b|c\td.js';
-  fs.writeFileSync(path.join(repo, weirdTextPath), 'const out = eval(input);\n');
-
-  // Untracked binary file with leading/trailing backticks, CR, LF, tab, and pipe (triggers Elided / Unreviewed + Coverage Manifest)
   const weirdElidedPath = '`bad|pipe\r\n\tfile`';
-  fs.writeFileSync(path.join(repo, weirdElidedPath), Buffer.from([0x00, 0x01, 0x02, 0x03]));
+  assert.equal(escapeControlChars(weirdTextPath), 'src/a`b|c\\td.js');
+  assert.equal(escapeControlChars(weirdElidedPath), '`bad|pipe\\r\\n\\tfile`');
+  assert.equal(formatMarkdownCodeSpan(weirdTextPath), '``src/a`b|c\\td.js``');
+  assert.equal(formatMarkdownCodeSpan(weirdTextPath, { inTable: true }), '``src/a`b\\|c\\td.js``');
+  assert.equal(formatMarkdownCodeSpan(weirdElidedPath), '`` `bad|pipe\\r\\n\\tfile` ``');
+  assert.equal(formatMarkdownCodeSpan(weirdElidedPath, { inTable: true }), '`` `bad\\|pipe\\r\\n\\tfile` ``');
+  assert.equal(formatMarkdownTableText(weirdTextPath), 'src/a`b\\|c\\td.js');
+  assert.equal(formatMarkdownTableText(weirdElidedPath), '`bad\\|pipe\\r\\n\\tfile`');
+
+  const { repo, baseSha } = createFixtureRepo();
+  const windows = process.platform === 'win32';
+  const textPath = windows ? 'src/a`b.js' : weirdTextPath;
+  const elidedPath = windows ? '`bad_bin_file`' : weirdElidedPath;
+  fs.writeFileSync(path.join(repo, textPath), 'const out = eval(input);\n');
+  fs.writeFileSync(path.join(repo, elidedPath), Buffer.from([0x00, 0x01, 0x02, 0x03]));
 
   const project = createProjectDir(makeTempDir('tenx-proj-md-escape-'), { includeBuild: true });
   const result = compileReviewPacket({
@@ -825,6 +836,14 @@ test('Sentinel Cycle 2 MINOR #2 (K2): control chars, backticks, and table pipes 
   assert.equal(result.ok, true, JSON.stringify(result));
 
   const md = fs.readFileSync(result.artifact_path, 'utf8');
+  if (windows) {
+    assert.ok(md.includes('| ``src/a`b.js`` |'));
+    assert.ok(md.includes('| `` `bad_bin_file` `` |'));
+    assert.ok(md.includes('- ``src/a`b.js`` — `eval@L1`'));
+    assert.ok(md.includes('### ``src/a`b.js`` (untracked (new), +1/-0)'));
+    assert.ok(md.includes('- `` `bad_bin_file` `` — binary file (no text ranges)'));
+    return;
+  }
 
   // 1. Coverage Manifest table rows must not contain raw control chars or split on unescaped pipes
   const coverageSection = md.slice(md.indexOf('## Coverage Manifest'), md.indexOf('## Security Sink Cues'));

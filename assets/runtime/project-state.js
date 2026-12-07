@@ -408,6 +408,12 @@ function transitionProject(projectDirectory, nextState, expectedUpdatedAt) {
     // Publish a nonempty directory atomically. A delayed cleanup can only remove
     // its own entry and an empty directory, never a replacement owner's entry.
     while (!heldPath) {
+      if (fs.lstatSync(lockPath, { throwIfNoEntry: false })) {
+        const outcome = clearStaleLock(lockPath);
+        if (outcome === 'blocked') return { ...lockedTransition(nextState), lock_reclaimed: reclaimed };
+        if (outcome === 'reclaimed') reclaimed = true;
+        continue;
+      }
       try {
         fs.renameSync(stagingPath, lockPath);
         heldPath = ownerPath;

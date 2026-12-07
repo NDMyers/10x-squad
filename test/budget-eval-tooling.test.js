@@ -331,10 +331,12 @@ function evalAttempt(directory, name) {
 
 test('D10 blind CLI resolves relative raw events from evals, not the CSV folder', () => {
   const directory = tempDir();
-  const events = evalAttempt(directory, 'path-relative-to-evals');
+  const sameDriveRoot = fs.mkdtempSync(path.join(evalRoot, '.tmp-blind-test-'));
+  tempDirectories.push(sameDriveRoot);
+  const events = evalAttempt(sameDriveRoot, 'path-relative-to-evals');
   const relative = path.relative(evalRoot, events);
-  const levelsUp = relative.split(path.sep).filter((part) => part === '..').length;
-  const nestedCsvDirectory = path.join(directory, ...Array(levelsUp + 1).fill('csv'));
+  assert.equal(path.isAbsolute(relative), false);
+  const nestedCsvDirectory = path.join(directory, 'csv');
   fs.mkdirSync(nestedCsvDirectory, { recursive: true });
   assert.notEqual(path.resolve(nestedCsvDirectory, relative), events);
   const options = packFixture(nestedCsvDirectory, [relative, evalAttempt(directory, 'absolute')]);
