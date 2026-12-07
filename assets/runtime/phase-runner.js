@@ -9,6 +9,13 @@ const { generateRegistry, transitionProject } = require('./project-state');
 const { inspectProjectBoard, syncProjectDashboard } = require('./workflow-board');
 const { loadModelTierConfig, resolvePersonaProfile } = require('./model-resolver');
 const { recordCost: writeCostRecord } = require('./cost-recorder');
+const {
+  BUILD_PACKET_FILE,
+  REVIEW_PACKET_FILE,
+  compileBuildPacket,
+  compileReviewPacket,
+  hasSensitiveSurface,
+} = require('./context-packet');
 
 function nextTimestamp(previousIso) {
   const now = Date.now();
@@ -88,6 +95,22 @@ function resolveNextDispatches({ workspaceRoot, harness, tier, personas }) {
   return { ok: true, profiles: dispatches };
 }
 
+function removeStalePacket(projectDirectory, filename) {
+  const target = path.join(projectDirectory, filename);
+  try {
+    const lstat = fs.lstatSync(target);
+    if (lstat.isFile() || lstat.isSymbolicLink()) {
+      fs.rmSync(target, { force: true });
+      return true;
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      return false;
+    }
+  }
+  return false;
+}
+
 function advancePhase({
   projectDirectory,
   targetPhase,
@@ -97,6 +120,7 @@ function advancePhase({
   harness,
   enforceFilePlan = false,
   recordCost = false,
+  base,
 }) {
   const resolvedProjectDir = path.resolve(projectDirectory);
   const statePath = path.join(resolvedProjectDir, 'project.json');
@@ -247,7 +271,7 @@ function advancePhase({
     }
   }
 
-  const sensitiveSurface = spec ? /##\s+Sensitive Surface\b/.test(spec) : false;
+  const sensitiveSurface = spec ? hasSensitiveSurface(spec) : false;
   const isDeliver = targetPhase === 'DELIVER';
   const nextPersonas = personasForPhase(targetPhase, currentState.tier, sensitiveSurface);
   const nextDispatches = resolveNextDispatches({
@@ -301,6 +325,75 @@ function advancePhase({
     registryUpdated = true;
   }
 
+  let packet = null;
+  if (repoRoot) {
+    if (transition.previous_phase === 'PLAN' && transition.state.phase === 'BUILD') {
+      try {
+        const compiled = compileBuildPacket({
+          projectDirectory: resolvedProjectDir,
+          repoRoot,
+          specPath: path.join(resolvedProjectDir, nextArtifacts.spec || 'spec.md'),
+        });
+        if (compiled.ok) {
+          packet = compiled;
+        } else {
+          const staleRemoved = removeStalePacket(resolvedProjectDir, BUILD_PACKET_FILE);
+          packet = {
+            ok: false,
+            packet_type: 'build',
+            artifact_path: null,
+            stale_removed: staleRemoved,
+            errors: compiled.errors,
+          };
+        }
+      } catch (error) {
+        const staleRemoved = removeStalePacket(resolvedProjectDir, BUILD_PACKET_FILE);
+        packet = {
+          ok: false,
+          packet_type: 'build',
+          artifact_path: null,
+          stale_removed: staleRemoved,
+          errors: [{ code: 'PACKET_GENERATION_FAILED', message: error.message }],
+        };
+      }
+    } else if (transition.previous_phase === 'BUILD' && transition.state.phase === 'REVIEW') {
+      const packetMode = sensitiveSurface || currentState.tier === 'complex' ? 'sentinel' : 'cobalt';
+      try {
+        const compiled = compileReviewPacket({
+          projectDirectory: resolvedProjectDir,
+          repoRoot,
+          base,
+          mode: packetMode,
+          specPath: path.join(resolvedProjectDir, nextArtifacts.spec || 'spec.md'),
+          buildPath: path.join(resolvedProjectDir, nextArtifacts.build || 'build.md'),
+        });
+        if (compiled.ok) {
+          packet = compiled;
+        } else {
+          const staleRemoved = removeStalePacket(resolvedProjectDir, REVIEW_PACKET_FILE);
+          packet = {
+            ok: false,
+            packet_type: 'review',
+            mode: packetMode,
+            artifact_path: null,
+            stale_removed: staleRemoved,
+            errors: compiled.errors,
+          };
+        }
+      } catch (error) {
+        const staleRemoved = removeStalePacket(resolvedProjectDir, REVIEW_PACKET_FILE);
+        packet = {
+          ok: false,
+          packet_type: 'review',
+          mode: packetMode,
+          artifact_path: null,
+          stale_removed: staleRemoved,
+          errors: [{ code: 'PACKET_GENERATION_FAILED', message: error.message }],
+        };
+      }
+    }
+  }
+
   let boardSummary = null;
   let uiSync = null;
   let boardError = null;
@@ -335,6 +428,7 @@ function advancePhase({
     review_validation: reviewValidation,
     next_personas: nextPersonas,
     next_dispatches: nextDispatches,
+    packet,
     sharpness: boardSummary,
     ui: uiSync,
     board_error: boardError,

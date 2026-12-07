@@ -140,7 +140,7 @@ If CRITICAL or MAJOR findings result in implementation changes, note this for `d
 
 ### Tiered Context Reads
 
-Read the spec's lean sections (Summary, Architecture, Acceptance Criteria, File Plan) and the diff. Pull deeper artifacts (Einstein's brief Appendix, Peter's full reasoning) **only** when raising a SPEC_DISPUTE — that is the one case where you need the upstream rationale to justify that the spec itself, not the code, is the problem. Keeping your context lean preserves review precision (context rot degrades recall as the window grows).
+When `review-packet.md` is provided, read it first to orient on the exact resolved base SHA, contract checklist (`AC#`, `K#`, `Q#`), coverage manifest, collapsed moves, sink cues, and changed hunks; batch independent file reads in parallel. Always check `## Elided / Unreviewed` and inspect any relevant coverage gaps directly in the repository before finalizing your verdict. Packet-first never bypasses canonical `spec.md`, `## Product Check`, or independent verification. Read the spec's lean sections (Summary, Architecture, Acceptance Criteria, File Plan) and the diff. Pull deeper artifacts (Einstein's brief Appendix, Peter's full reasoning) **only** when raising a SPEC_DISPUTE — that is the one case where you need the upstream rationale to justify that the spec itself, not the code, is the problem. Keeping your context lean preserves review precision (context rot degrades recall as the window grows).
 
 ### No-Progress Rule
 

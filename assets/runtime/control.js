@@ -15,6 +15,33 @@ const { detectSurface } = require('./surface');
 const { summarizeContext } = require('./context-metrics');
 const { buildResumePack } = require('./resume-pack');
 const { lintFile } = require('./dispatch-lint');
+const {
+  BUILD_PACKET_FILE,
+  REVIEW_PACKET_FILE,
+  compileBuildPacket,
+  compileReviewPacket,
+} = require('./context-packet');
+
+function removeStalePacketIfProjectExists(projectDirectory, filename) {
+  if (typeof projectDirectory !== 'string' || projectDirectory.trim().length === 0) return false;
+  const resolvedDir = path.resolve(projectDirectory);
+  try {
+    if (!fs.statSync(resolvedDir).isDirectory()) return false;
+  } catch {
+    return false;
+  }
+  const target = path.join(resolvedDir, filename);
+  try {
+    const lstat = fs.lstatSync(target);
+    if (lstat.isFile() || lstat.isSymbolicLink()) {
+      fs.rmSync(target, { force: true });
+      return true;
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') return false;
+  }
+  return false;
+}
 
 function parseHandoffOptions(args) {
   const options = parseNamedPaths(args, [], ['brief', 'spec', 'build']);
@@ -101,6 +128,8 @@ function main(argv) {
     'validate-review',
     'verify-build',
     'partition-plan',
+    'build-packet',
+    'review-packet',
     'advance-phase',
     'record-cost',
     'validate-project',
@@ -116,7 +145,7 @@ function main(argv) {
     'lint-dispatch',
   ].includes(command)) {
     console.error(
-      'usage: control.js <validate-handoff|validate-review|verify-build|partition-plan|advance-phase|record-cost|validate-project|transition-project|generate-registry|render-board|serve-board|toggle-ui|open-dashboard|detect-surface|context-metrics|resume-pack|lint-dispatch> [options]'
+      'usage: control.js <validate-handoff|validate-review|verify-build|partition-plan|build-packet|review-packet|advance-phase|record-cost|validate-project|transition-project|generate-registry|render-board|serve-board|toggle-ui|open-dashboard|detect-surface|context-metrics|resume-pack|lint-dispatch> [options]'
     );
     return 2;
   }
@@ -236,11 +265,48 @@ function main(argv) {
       return 0;
     }
 
+    if (command === 'build-packet') {
+      const options = parseNamedPaths(args, ['project', 'repo-root'], ['spec']);
+      const result = compileBuildPacket({
+        projectDirectory: options.project,
+        repoRoot: options['repo-root'],
+        specPath: options.spec,
+      });
+      if (!result.ok) {
+        result.stale_removed = removeStalePacketIfProjectExists(options.project, BUILD_PACKET_FILE);
+      }
+      console.log(JSON.stringify(result));
+      return result.ok ? 0 : 1;
+    }
+
+    if (command === 'review-packet') {
+      const options = parseNamedPaths(args, ['project', 'repo-root'], ['base', 'mode', 'spec', 'build', 'max-hunk-lines']);
+      const maxHunkLines = options['max-hunk-lines'] === undefined ? undefined : Number(options['max-hunk-lines']);
+      if (maxHunkLines !== undefined && (!Number.isInteger(maxHunkLines) || maxHunkLines <= 0)) {
+        removeStalePacketIfProjectExists(options.project, REVIEW_PACKET_FILE);
+        throw new Error('--max-hunk-lines must be a positive integer');
+      }
+      const result = compileReviewPacket({
+        projectDirectory: options.project,
+        repoRoot: options['repo-root'],
+        base: options.base,
+        mode: options.mode || 'cobalt',
+        specPath: options.spec,
+        buildPath: options.build,
+        maxHunkLines,
+      });
+      if (!result.ok) {
+        result.stale_removed = removeStalePacketIfProjectExists(options.project, REVIEW_PACKET_FILE);
+      }
+      console.log(JSON.stringify(result));
+      return result.ok ? 0 : 1;
+    }
+
     if (command === 'advance-phase') {
       const options = parseNamedPaths(
         args,
         ['project', 'to'],
-        ['next-action', 'repo-root', 'workspace-root', 'harness', 'enforce-file-plan', 'record-cost']
+        ['next-action', 'repo-root', 'workspace-root', 'harness', 'enforce-file-plan', 'record-cost', 'base']
       );
       const result = advancePhase({
         projectDirectory: options.project,
@@ -251,6 +317,7 @@ function main(argv) {
         harness: options.harness,
         enforceFilePlan: options['enforce-file-plan'] === 'true',
         recordCost: options['record-cost'] === 'true',
+        base: options.base,
       });
       console.log(JSON.stringify(result));
       return result.ok ? 0 : 1;

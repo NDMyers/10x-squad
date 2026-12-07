@@ -11,6 +11,7 @@ const { validateReview } = require('./review-validator');
 const { partitionFilePlan, verifyBuild } = require('./build-verifier');
 const { loadModelTierConfig, resolvePersonaProfile } = require('./model-resolver');
 const { renderHtmlDashboard } = require('./dashboard-html');
+const { hasSensitiveSurface } = require('./context-packet');
 
 const PHASE_ORDER = ['TRIAGE', 'DELIBERATE', 'INTAKE', 'PLAN', 'BUILD', 'REVIEW', 'TEST', 'DELIVER'];
 const ARTIFACT_FILES = {
@@ -509,7 +510,7 @@ function inspectProjectBoard(projectDirectory, options = {}) {
   const dIds = brief ? extractIds(extractSection(brief, 'Decision Table'), 'D') : [];
   const acIds = spec ? extractIds(extractSection(spec, 'Acceptance Criteria'), 'AC') : [];
   const kIds = spec ? extractIds(extractSection(spec, 'Constraints'), 'K') : [];
-  const sensitiveSurface = spec ? extractSection(spec, 'Sensitive Surface').trim().length > 0 : false;
+  const sensitiveSurface = spec ? hasSensitiveSurface(spec) : false;
   const partition = spec
     ? partitionFilePlan({ spec, repoRoot: options.repoRoot })
     : { mode: 'single_builder', file_count: 0, batches: [] };

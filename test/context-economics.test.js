@@ -416,6 +416,35 @@ test('the shipped prompts carry the new doctrine on every harness', () => {
   }
 });
 
+test('AC7: composed dispatches and shipped skills make packets first reads without transferring reviewer ownership', () => {
+  const boundedTest = /at most \*\*one\*\* explicitly allowlisted, targeted test command per Step 4 BUILD pass[^\n]*\*\*30 seconds\*\* wall time/;
+  for (const harness of Object.keys(harnessEntrypoints)) {
+    const text = composeVivaldi(harness);
+    assert.match(text, /put `build-packet\.md` first in `Read first:` alongside canonical `spec\.md`/);
+    assert.match(text, /When `review-packet\.md` is available[^\n]*put it first in `Read first:` for Cobalt \(and for Sentinel in `sentinel` mode/);
+    assert.match(text, boundedTest);
+    assert.match(text, /an absent allowlist means skip[^\n]*without claiming independent verification/);
+    assert.match(text, /Linus does NOT run full test suites, E2E suites, or repo-wide builds during Step 4[^\n]*Ralph owns independent test execution and falsification/);
+    assert.match(text, /complete literal diff against the exact declared base SHA[^\n]*do not present it or Sentinel's review as complete/);
+  }
+
+  const skill = (name) => fs.readFileSync(path.join(packageRoot, 'assets', 'skills', name, 'SKILL.md'), 'utf8');
+  const linus = skill('10x-linus-build');
+  assert.match(linus, /When `build-packet\.md` is provided, read it first[^\n]*Batch independent file reads and permitted non-overlapping edits in parallel/);
+  assert.match(linus, /never bypasses `spec\.md`, trace gates, or `## Observed`/);
+  assert.match(linus, boundedTest);
+  assert.match(linus, /If no allowlisted command is given, skip tests[^\n]*Record the command and outcome \(or skip\)[^\n]*without claiming independent verification/);
+  assert.match(linus, /Never run full test suites, E2E suites, or repo-wide builds during Step 4/);
+
+  const cobalt = skill('10x-cobalt-review');
+  assert.match(cobalt, /When `review-packet\.md` is provided, read it first[^\n]*batch independent file reads in parallel/);
+  assert.match(cobalt, /check `## Elided \/ Unreviewed` and inspect any relevant coverage gaps directly[^\n]*never bypasses canonical `spec\.md`, `## Product Check`, or independent verification/);
+
+  const sentinel = skill('10x-sentinel-review');
+  assert.match(sentinel, /When a Sentinel-mode `review-packet\.md` is provided, read it first[^\n]*batch independent boundary file reads in parallel/);
+  assert.match(sentinel, /MUST NOT replace the complete literal diff against the declared base SHA \(including new files\)[^\n]*disclose the evidence gap explicitly and do not claim a complete Sentinel review/);
+});
+
 test('every persona skill has a short Voice block that protects evidence', () => {
   const skills = fs.readdirSync(path.join(packageRoot, 'assets', 'skills')).filter((name) => /^10x-(einstein|peter|linus|cobalt|sentinel|ralph)/.test(name));
   assert.equal(skills.length, 6);

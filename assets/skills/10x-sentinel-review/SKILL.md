@@ -97,7 +97,7 @@ Before finalizing, verify your own review:
 
 ## Tiered Context Reads
 
-Read Peter's spec lean sections (Summary, Architecture, Sensitive Surface, File Plan), the diff, and the relevant existing code at the trust boundaries. Pull Einstein's brief Appendix only when raising a SPEC_DISPUTE. Keep your window lean — context rot degrades recall, and you need maximum precision on the highest-risk code.
+When a Sentinel-mode `review-packet.md` is provided, read it first as a navigation and security-sink cue index and batch independent boundary file reads in parallel. Treat sink tags as inspection cues, not findings. Check the exact declared base SHA and `## Elided / Unreviewed`: the packet MUST NOT replace the complete literal diff against the declared base SHA (including new files). If the packet elides diff content and the complete literal diff was not supplied separately, or if the base SHA cannot be established, disclose the evidence gap explicitly and do not claim a complete Sentinel review. Read Peter's spec lean sections (Summary, Architecture, Sensitive Surface, File Plan), the complete literal diff, and the relevant existing code at the trust boundaries. Pull Einstein's brief Appendix only when raising a SPEC_DISPUTE. Keep your window lean — context rot degrades recall, and you need maximum precision on the highest-risk code.
 
 ## Verdict Routing
 
