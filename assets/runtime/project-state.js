@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { validateHandoff } = require('./handoff-validator');
+const { captureTransition } = require('./learning/events');
 
 const TIER_KEYS = ['trivial', 'lite', 'standard_clear', 'standard_ambiguous', 'complex'];
 const STATUSES = ['active', 'blocked', 'complete', 'deferred', 'abandoned'];
@@ -311,6 +312,7 @@ function applyTransition(projectDirectory, nextState, expectedUpdatedAt, lock) {
     ok: true,
     previous_phase: current.state.phase,
     state: nextState,
+    learning: captureTransition(projectDirectory, current.state, nextState),
     errors: [],
   };
 }

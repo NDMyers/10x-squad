@@ -214,6 +214,66 @@ test('AC1: compileBuildPacket generates deterministic build-packet.md with inven
   assert.equal(parsed.file_plan.planned_additions.length, 1);
 });
 
+test('packets bound relevant advice, isolate reviewers, and honor personal retirement of shipped lessons', (t) => {
+  const { repo, baseSha } = createFixtureRepo();
+  const workspace = makeTempDir();
+  const projectDirectory = createProjectDir(workspace, {
+    phase: 'PLAN', includeBuild: true, sensitiveSurface: '- `src/app.js` - input handling',
+  });
+  const install = spawnSync(process.execPath, [cliPath, 'install', '--harness', 'codex', '-d', workspace]);
+  assert.equal(install.status, 0);
+  const runtime = path.join(workspace, '.10x-squad', 'runtime');
+  const control = path.join(runtime, 'control.js');
+  const previous = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = path.join(workspace, 'config');
+  t.after(() => {
+    if (previous === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = previous;
+  });
+  const advice = (personas, action, applies_to = ['javascript']) => ({
+    schema_version: 1, category: 'verification', applies_to, personas, lesson: 'A previous check missed a case.', action,
+  });
+  const lessons = [
+    ...['One', 'Two', 'Three', 'Four'].map((action) => advice(['linus'], action)),
+    advice(['linus'], 'More specific', ['javascript', 'greeting']),
+    advice(['linus'], 'Unrelated', ['migration']),
+    advice(['cobalt'], 'Product only'),
+    advice(['sentinel'], 'Data only'),
+    advice(['cobalt', 'sentinel'], 'Common check'),
+    advice(['ralph'], 'Test only'),
+  ];
+  fs.writeFileSync(path.join(runtime, 'learning', 'squad.json'), JSON.stringify({ schema_version: 1, lessons }));
+  const { advancePhase: advance } = require(path.join(runtime, 'phase-runner'));
+  const { compileReviewPacket: review, compileBuildPacket: build } = require(path.join(runtime, 'context-packet'));
+  const config = { projectDirectory, repoRoot: repo, base: baseSha };
+  const builder = advance({ ...config, targetPhase: 'BUILD' });
+  const items = builder.next_lessons.by_persona.linus;
+  assert.equal(items.length, 3);
+  assert.equal(items[0].action, 'More specific');
+  assert.deepEqual(builder.packet.learning.ids, items.map((item) => item.id));
+  const content = fs.readFileSync(builder.packet.artifact_path, 'utf8');
+  assert.doesNotMatch(content, /Unrelated|Product only|Test only|Data only/);
+  const verify = advance({ ...config, targetPhase: 'REVIEW' });
+  const shared = fs.readFileSync(verify.packet.artifact_path, 'utf8');
+  assert.match(shared, /Common check/);
+  assert.doesNotMatch(shared, /Product only|Data only|Test only|More specific/);
+  assert.equal(verify.next_lessons.by_persona.ralph[0].action, 'Test only');
+  const cobalt = review({ ...config, write: false }).markdown;
+  assert.match(cobalt, /Product only/);
+  assert.doesNotMatch(cobalt, /Data only/);
+  const sentinel = review({ ...config, mode: 'sentinel', write: false }).markdown;
+  assert.match(sentinel, /Data only/);
+  assert.doesNotMatch(sentinel, /Product only/);
+  const retired = spawnSync(process.execPath, [control, 'learn', 'retire', '--id', items[0].id], { encoding: 'utf8' });
+  assert.equal(retired.status, 0, retired.stderr);
+  assert.doesNotMatch(build({ ...config, write: false }).markdown, /More specific/);
+  fs.writeFileSync(path.join(process.env.XDG_CONFIG_HOME, '10x-squad', 'learning', 'library.json'), '{');
+  const fallback = build({ ...config, write: false });
+  assert.equal(fallback.learning.code, 'LEARNING_UNAVAILABLE');
+  assert.doesNotMatch(fallback.markdown, /Relevant prior learning/);
+  assert.match(fallback.markdown, /## Contract Index/);
+});
+
 test('AC3, AC4, K2, K3: compileReviewPacket collapses pure moves, retains edited renames, handles binaries, tags sinks without echoing secrets, and enforces sentinel mode', () => {
   const { repo, baseSha } = createFixtureRepo();
 

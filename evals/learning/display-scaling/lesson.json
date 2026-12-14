@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "category": "verification-gap",
+  "applies_to": ["responsive-ui", "display-scaling"],
+  "personas": ["linus", "cobalt", "ralph"],
+  "lesson": "A scaling fix verified at one viewport can regress others.",
+  "action": "Verify multiple viewport sizes and fractional display scaling.",
+  "target": "advisory"
+}

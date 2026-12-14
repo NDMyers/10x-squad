@@ -143,14 +143,26 @@ function main(argv) {
     'context-metrics',
     'resume-pack',
     'lint-dispatch',
+    'learn',
   ].includes(command)) {
     console.error(
-      'usage: control.js <validate-handoff|validate-review|verify-build|partition-plan|build-packet|review-packet|advance-phase|record-cost|validate-project|transition-project|generate-registry|render-board|serve-board|toggle-ui|open-dashboard|detect-surface|context-metrics|resume-pack|lint-dispatch> [options]'
+      'usage: control.js <validate-handoff|validate-review|verify-build|partition-plan|build-packet|review-packet|advance-phase|record-cost|validate-project|transition-project|generate-registry|render-board|serve-board|toggle-ui|open-dashboard|detect-surface|context-metrics|resume-pack|lint-dispatch|learn> [options]'
     );
     return 2;
   }
 
   try {
+    if (command === 'learn') {
+      const { HELP, runLearning } = require('./learning');
+      if (args.length === 1 && ['--help', '-h'].includes(args[0])) {
+        console.log(HELP);
+        return 0;
+      }
+      const result = { ok: true, ...runLearning(args, parseNamedPaths) };
+      console.log(JSON.stringify(result));
+      return result.ok ? 0 : 1;
+    }
+
     if (command === 'toggle-ui') {
       const opts = parseToggleUiOptions(args);
       const result = toggleUi({
