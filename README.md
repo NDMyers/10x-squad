@@ -191,8 +191,7 @@ install a background service.
 
 - Select exact GitHub.com repositories. One scheduled job polls for direct GitHub reviewer
   requests, explicit Teams review requests in a DM or personal @mention with a PR link, or
-  both. Teams requires a connected read-only source with original message evidence. There's
-  no Teams posting. The first poll includes outstanding requests and recent pings.
+  both. There's no Teams posting. The first poll includes outstanding requests and recent pings.
 - Cobalt reviews the diff; Sentinel joins for sensitive or complex changes. Use the host's
   native reviewer settings, existing squad tiers or exact review-only models. The latter
   don't change your normal model routing. Reviewers never execute the PR.
@@ -205,6 +204,20 @@ install a background service.
 more reviewers and new commits increase usage. The per-run PR cap is not a spending limit.
 This is polling, not a webhook: keep the machine awake and host available. A ping can age
 out of the selected lookback window.
+
+**Teams source:** Approve a signed-in Microsoft Graph reader on the scheduled host:
+`graph-az` (Azure CLI) or `graph-m365` (CLI for Microsoft 365). It needs delegated
+`User.Read`, `Chat.Read` and `ChannelMessage.Read.All` access for the configured member
+account. A guest sign-in with the same email address isn't sufficient.
+The reader [searches Teams only](https://learn.microsoft.com/graph/search-concept-chat-messages)
+and fetches original messages, not search summaries. The private poll classifies review
+intent; the helper rechecks the evidence before claiming a PR. Missing identity, incomplete
+results and access errors block the whole poll, even with GitHub enabled. Work IQ's
+`ask_work_iq` cannot certify a search. Existing ask-only jobs need an explicitly approved
+reader in the native job prompt; no profile migration or automatic fallback occurs.
+To check an approved reader without claiming PRs or changing the job, run
+`node .10x-squad/runtime/review-automation.js teams-check <profile-id> <reader> <member-UPN>`.
+It returns the search window and candidate count, not message content.
 
 Profiles, proposals and duplicate-prevention records are personal to the machine, under
 `$XDG_STATE_HOME/10x-squad/review-automation` (default `~/.local/state/10x-squad/review-automation`).

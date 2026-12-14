@@ -10,6 +10,7 @@ const { digestText, extractSection, withoutFencedBlocks } = require('./handoff-v
 const { loadModelTierConfig, resolvePersonaProfile } = require('./model-resolver');
 const { TIER_KEYS } = require('./project-state');
 const { validateReview } = require('./review-validator');
+const { searchTeams } = require('./teams-review');
 
 const REVIEWERS = ['cobalt', 'sentinel'];
 const EVENTS = { APPROVE: 'APPROVED', REQUEST_CHANGES: 'CHANGES_REQUESTED' };
@@ -56,7 +57,7 @@ function routes(policy, tier, reviewers) {
   });
 }
 
-function plan({ settings, capabilities, catalog }, api) {
+function plan({ settings, capabilities, catalog, teams_account }, { api, execute, now }) {
   check(settings && typeof settings === 'object', 'Expected review automation settings.');
   const { harness, reviewer, repositories, sources, teams_minutes, max_reviews, auto_submit = [], routing } = settings;
   check(typeof harness === 'string' && /^[a-z][a-z0-9-]+$/.test(harness), 'Identify the actual dispatch surface.');
@@ -100,6 +101,9 @@ function plan({ settings, capabilities, catalog }, api) {
   const profiles = routing === 'squad'
     ? Object.fromEntries(TIER_KEYS.map((tier) => [tier, routes(policy, tier, REVIEWERS)]))
     : routes(policy, 'standard_clear', REVIEWERS);
+  if (sources.includes('teams')) {
+    searchTeams({ execute, source: capabilities.teams_read, account: teams_account, policy, now });
+  }
   checkIdentity(api, policy);
   for (const repo of policy.repositories) {
     const info = api(`repos/${repo}`);
@@ -132,19 +136,16 @@ function records(root) {
   };
 }
 
-function teamsRequests(signals, policy, store, now) {
+function teamsRequests(candidates, decisionsFile, policy, store) {
   const requests = new Map();
-  check(Array.isArray(signals), 'Teams search must return a verified list, not an unavailable connector.');
-  for (const signal of signals) {
-    if (typeof signal?.pr !== 'string' || typeof signal.message !== 'string' || typeof signal.sent_at !== 'string') continue;
-    const match = /^https:\/\/github\.com\/([\w-]+\/[\w.-]+)\/pull\/([1-9]\d*)(?:\/(?:files|commits|checks))?\/?(?:[?#].*)?$/i.exec(signal.pr);
-    const age = now - Date.parse(signal.sent_at);
-    if (!match || !policy.repositories.includes(match[1].toLowerCase()) || !Number.isSafeInteger(Number(match[2]))) continue;
-    if (!['dm', 'mention'].includes(signal.kind) || signal.review_requested !== true ||
-        !/^https:\/\/teams\.microsoft\.com\/l\/message\/[^/?#\s]+\/[^/?#\s]+(?:[?#]\S*)?$/i.test(signal.message) ||
-        !(age >= 0 && age <= policy.teams_minutes * 60000)) continue;
-    const key = `${match[1].toLowerCase()}#${match[2]}`;
-    const id = hash([policy.reviewer, key, signal.message.split(/[?#]/)[0]]);
+  const decisions = readJson(decisionsFile);
+  check(decisions && typeof decisions === 'object' && !Array.isArray(decisions) &&
+    Object.keys(decisions).length === candidates.length && candidates.every(({ id }) => typeof decisions[id] === 'boolean'),
+    'Teams evidence changed or decisions are incomplete. Inspect the current original messages again.');
+  for (const candidate of candidates) {
+    if (!decisions[candidate.id]) continue;
+    const { key, message } = candidate;
+    const id = hash([policy.reviewer, key, message.split(/[?#]/)[0]]);
     if (store.has('ping', id)) continue;
     if (!requests.has(key)) requests.set(key, []);
     requests.get(key).push(id);
@@ -168,11 +169,8 @@ function alreadyReviewed(api, endpoint, reviewer, head) {
     (r.state === 'PENDING' || r.commit_id === head));
 }
 
-function scan(profile, policy, teamsFile, { api, store, now }) {
+function scan(profile, policy, pings, { api, store }) {
   checkIdentity(api, policy);
-  const teams = policy.sources.includes('teams');
-  check(teams === Boolean(teamsFile), 'Supply Teams results exactly when Teams is enabled.');
-  const pings = teams ? teamsRequests(readJson(teamsFile), policy, store, now) : new Map();
   const watchGitHub = policy.sources.includes('github');
   const candidates = [];
   let deferred = 0;
@@ -265,15 +263,15 @@ function publish(job, policy, body, { api, store }) {
 
 function run(args, { execute = execFileSync, root, now = Date.now() } = {}) {
   const [action, id, input] = args;
-  const arity = { plan: 2, save: 3, profile: 2, route: 3, finish: 3, show: 2, submit: 3 };
-  check(action === 'scan' ? [2, 3].includes(args.length) : arity[action] === args.length,
-    'Expected plan FILE, save FILE ID, profile ID, scan ID [TEAMS], route ID DIR, finish ID DIR, show ID or submit ID FINGERPRINT.');
+  const arity = { plan: 2, save: 3, profile: 2, 'teams-check': 4, route: 3, finish: 3, show: 2, submit: 3 };
+  check(action === 'scan' ? [2, 4, 5].includes(args.length) : arity[action] === args.length,
+    'Expected plan FILE, save FILE ID, profile ID, teams-check ID SOURCE ACCOUNT, scan ID [SOURCE ACCOUNT [DECISIONS]], route ID DIR, finish ID DIR, show ID or submit ID FINGERPRINT.');
   const state = process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state');
   const store = records(root || path.join(state, '10x-squad', 'review-automation'));
   const api = (endpoint, options) => github(execute, endpoint, options);
-  const env = { api, store, now };
+  const env = { api, store, execute, now };
   if (action === 'plan' || action === 'save') {
-    const result = plan(readJson(id), api);
+    const result = plan(readJson(id), env);
     if (action === 'save') {
       check(input === result.id, 'Settings changed since preview. Review the new plan.');
       if (!store.add('profile', input, result.policy)) {
@@ -282,12 +280,23 @@ function run(args, { execute = execFileSync, root, now = Date.now() } = {}) {
     }
     return result;
   }
-  const job = ['profile', 'scan'].includes(action) ? null : store.get('claim', id);
+  const job = ['profile', 'teams-check', 'scan'].includes(action) ? null : store.get('claim', id);
   const profile = job ? job.profile : id;
   const policy = store.get('profile', profile);
   check(hash(policy) === profile, 'Stored profile changed. Reconfigure the automation.');
   if (action === 'profile') return policy;
-  if (action === 'scan') return scan(profile, policy, input, env);
+  if (action === 'scan' || action === 'teams-check') {
+    const teams = policy.sources.includes('teams');
+    check(teams ? args.length >= 4 : action === 'scan' && args.length === 2,
+      'Supply the approved Teams source and account exactly when Teams is enabled.');
+    if (!teams) return scan(profile, policy, new Map(), env);
+    const { start, end, candidates } = searchTeams({ execute, source: input, account: args[3], policy, now });
+    if (action === 'teams-check') return { start, end, candidate_count: candidates.length };
+    const decisionsFile = args[4];
+    if (candidates.length && !decisionsFile) return { status: 'classify', candidates };
+    const pings = decisionsFile ? teamsRequests(candidates, decisionsFile, policy, store) : new Map();
+    return scan(profile, policy, pings, env);
+  }
   check(job.id === id && hash([policy.reviewer, job.repo, job.number, job.head]) === id &&
     policy.repositories.includes(job.repo) && policy.sources.includes(job.direct ? 'github' : 'teams'),
     'Review claim does not match the saved scope.');
