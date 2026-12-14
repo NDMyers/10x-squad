@@ -1,10 +1,10 @@
 # 10x-squad
 
-Standalone installer for the 10x Squad workspace customization — Vivaldi (orchestrator), eight
+Standalone installer for the 10x Squad workspace customization — Vivaldi (orchestrator), nine
 skills, and a dependency-free deterministic control runtime. The skills include six personas
 (Einstein, Peter, Linus, Cobalt, Sentinel, Ralph) plus `10x-squad-configure-tiers` for work-tier
-model, reasoning, and context routing and `10x-squad-toggle-ui` for toggling the automatic live
-Workflow Monitor UI.
+model, reasoning, and context routing, `10x-squad-toggle-ui` for the live Workflow Monitor and
+`10x-squad-configure-review-automation` for [automated PR reviews](#automated-pr-reviews).
 
 Ships to **GitHub Copilot**, **Codex** (Codex CLI and the ChatGPT desktop app), **Claude Code**
 (the `claude` CLI and the Claude desktop app's Code tab), and **Google Antigravity** (the `agy` CLI
@@ -173,6 +173,47 @@ Evidence and surface notes: [`docs/antigravity-harness-spike.md`](docs/antigravi
 
 ---
 
+## Automated PR reviews
+
+After installing or upgrading, invoke **`/10x-squad-configure-review-automation`**
+(`$10x-squad-configure-review-automation` on Codex) in a trusted workspace. For example:
+
+> Check for my GitHub review requests and Teams review pings for `example/service` every
+> 30 minutes during working hours. Review at most two PRs per run. Use my existing squad
+> routing and ask me before posting either verdict.
+
+The [setup skill](assets/skills/10x-squad-configure-review-automation/SKILL.md) checks the
+actual harness before saving anything. It needs **native local Automations** (for example,
+in the Copilot app or VS Code Agents), a stable squad installation, private run history,
+reviewer dispatch and an authenticated GitHub CLI (`gh api --paginate --slurp`). Installing
+skills alone does **not** schedule, enable or run a job. Unsupported hosts stop rather than
+install a background service.
+
+- Select exact GitHub.com repositories. One scheduled job polls for direct GitHub reviewer
+  requests, explicit Teams review requests in a DM or personal @mention with a PR link, or
+  both. Teams requires a connected read-only source with original message evidence. There's
+  no Teams posting. The first poll includes outstanding requests and recent pings.
+- Cobalt reviews the diff; Sentinel joins for sensitive or complex changes. Use the host's
+  native reviewer settings, existing squad tiers or exact review-only models. The latter
+  don't change your normal model routing. Reviewers never execute the PR.
+- **Confirmation is the default.** A private proposal includes the command to confirm it.
+  Opt in separately to automatic `APPROVE` and/or `REQUEST_CHANGES` under your GitHub
+  identity. These are real reviews that may affect merging. The helper rechecks identity,
+  eligibility and revision before posting. It never opens or merges a PR.
+
+**Cost and availability:** even empty polls can consume tokens/AI credits. Larger diffs,
+more reviewers and new commits increase usage. The per-run PR cap is not a spending limit.
+This is polling, not a webhook: keep the machine awake and host available. A ping can age
+out of the selected lookback window.
+
+Profiles, proposals and duplicate-prevention records are personal to the machine, under
+`$XDG_STATE_HOME/10x-squad/review-automation` (default `~/.local/state/10x-squad/review-automation`).
+Both sources share a claim per reviewer, repository, PR and head SHA. Interrupted claims and
+uncertain submissions require inspection, not an automatic retry. Use native Automations to
+pause or remove the job before uninstalling; uninstall leaves these records and jobs alone.
+
+---
+
 ## Model routing
 
 Routing is a **(persona, work tier)** coordinate: six dispatchable personas × five work tiers, so 30
@@ -248,7 +289,7 @@ harness evidence: [`docs/model-routing-harness-spike.md`](docs/model-routing-har
 ```
 assets/vivaldi/         Vivaldi's single source: core.md (harness-agnostic body)
                         + dispatch-<harness>.md + frontmatter-<harness>.yml
-assets/skills/10x-*/    eight skills, installed as complete packages
+assets/skills/10x-*/    nine skills, installed as complete packages
 assets/runtime/         installed trace, state, transition, and registry controls
 lib/compose.js          renders each harness entrypoint from assets/vivaldi/
 lib/installer.js        per-harness asset manifest + recursive copy logic

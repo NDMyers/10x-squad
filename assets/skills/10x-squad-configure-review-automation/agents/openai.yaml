@@ -1,0 +1,6 @@
+interface:
+  display_name: "Configure 10x Squad PR reviews"
+  short_description: "Set up Teams and GitHub review requests with optional posting"
+  default_prompt: "Use $10x-squad-configure-review-automation to check this harness and configure my automated GitHub PR reviews."
+policy:
+  allow_implicit_invocation: false
