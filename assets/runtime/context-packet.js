@@ -11,6 +11,7 @@ const {
   withoutFencedBlocks,
 } = require('./handoff-validator');
 const { parseBuildFiles, parseFilePlan } = require('./build-verifier');
+const { appendPacketLessons } = require('./learning/match');
 
 const BUILD_PACKET_FILE = 'build-packet.md';
 const REVIEW_PACKET_FILE = 'review-packet.md';
@@ -689,7 +690,7 @@ function formatMarkdownTableText(text) {
   return escapeControlChars(text).replace(/\|/g, '\\|');
 }
 
-function compileBuildPacket({ projectDirectory, repoRoot, specPath, write = true } = {}) {
+function compileBuildPacket({ projectDirectory, repoRoot, specPath, nextLessons, write = true } = {}) {
   const projectCheck = validateDirectory(projectDirectory, 'INVALID_PROJECT_DIR', 'Project directory');
   if (!projectCheck.ok) return { ok: false, errors: [projectCheck.error] };
 
@@ -772,6 +773,7 @@ function compileBuildPacket({ projectDirectory, repoRoot, specPath, write = true
     lines.push('## Scope Summary', '', contract.summary, '');
   }
 
+  const learning = appendPacketLessons(lines, ['linus'], { spec: specText, files: plannedFiles }, nextLessons);
   lines.push('## Contract Index', '');
   if (contract.acceptanceCriteria.length > 0) {
     lines.push('### Acceptance Criteria');
@@ -865,6 +867,7 @@ function compileBuildPacket({ projectDirectory, repoRoot, specPath, write = true
   const result = {
     ok: true,
     packet_type: 'build',
+    learning,
     artifact_path: artifactPath,
     relative_path: BUILD_PACKET_FILE,
     spec_sha256: specHash,
@@ -1163,6 +1166,8 @@ function compileReviewPacket({
   repoRoot,
   base,
   mode = 'cobalt',
+  sharedReview = false,
+  nextLessons,
   specPath,
   buildPath,
   maxHunkLines = DEFAULT_MAX_HUNK_LINES,
@@ -1514,6 +1519,9 @@ function compileReviewPacket({
     '',
   ];
 
+  const learning = appendPacketLessons(lines, sharedReview ? ['cobalt', 'sentinel'] : [mode], {
+    spec: specText, files: [...plannedSet, ...changelistSet],
+  }, nextLessons);
   lines.push('## Contract Checklist', '');
   lines.push('### Acceptance Criteria');
   if (contract.acceptanceCriteria.length > 0) {
@@ -1618,6 +1626,7 @@ function compileReviewPacket({
     ok: true,
     packet_type: 'review',
     mode,
+    learning,
     base_requested: baseCheck.requested,
     base_sha: baseCheck.sha,
     artifact_path: artifactPath,

@@ -268,6 +268,54 @@ test('atomically applies an allowed project phase transition', () => {
   assert.deepEqual(fs.readdirSync(projectDirectory).filter((name) => name.includes('.tmp')), []);
 });
 
+test('both transition paths capture only committed rework and delivery, never implied acceptance', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), '10x-capture-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { projectDirectory, state } = makeProject(root, 'example', { phase: 'REVIEW' });
+  const log = path.join(projectDirectory, 'learning.json');
+  const next = { ...state, phase: 'PLAN', updated_at: '2026-08-21T12:01:00.000Z' };
+  assert.equal(transitionProject(projectDirectory, next, next.updated_at).ok, false);
+  assert.equal(fs.existsSync(log), false);
+  assert.equal(transitionProject(projectDirectory, next, state.updated_at).learning.signal, 'spec-dispute');
+  const { advancePhase } = require('../assets/runtime/phase-runner');
+  const advance = (targetPhase) => advancePhase({ projectDirectory, targetPhase, workspaceRoot: root });
+  assert.equal(advance('BUILD').ok, true);
+  assert.equal(advance('REVIEW').ok, true);
+  const review = path.join(projectDirectory, 'review.md');
+  fs.writeFileSync(review, [
+    '## Verdict: REQUEST_CHANGES', '## Findings',
+    '1. **[MAJOR]** - Wrong behavior (AC1) - `lib/example.js:12`',
+    '   Proof: `lib/example.js:12` returns the wrong value for an empty list.',
+  ].join('\n'));
+  assert.equal(advance('TEST').ok, false);
+  const back = advance('BUILD');
+  assert.equal(back.ok, true, JSON.stringify(back.errors));
+  assert.equal(back.learning.signal, 'review-rework');
+  fs.writeFileSync(review, '## Verdict: APPROVE\n');
+  assert.equal(advance('REVIEW').ok, true);
+  assert.equal(advance('TEST').ok, true);
+  assert.equal(advance('BUILD').learning.signal, 'test-rework');
+  assert.equal(advance('REVIEW').ok, true);
+  assert.equal(advance('TEST').ok, true);
+  assert.equal(advance('DELIVER').learning.signal, 'delivered');
+  assert.deepEqual(JSON.parse(fs.readFileSync(log)).events.map((e) => e.signal),
+    ['spec-dispute', 'review-rework', 'test-rework', 'delivered']);
+});
+
+test('an unavailable learning log reports capture failure without undoing a committed transition', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), '10x-capture-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { projectDirectory, state } = makeProject(root, 'broken-log', { phase: 'TEST' });
+  const log = path.join(projectDirectory, 'learning.json');
+  fs.writeFileSync(log, 'broken');
+  const next = { ...state, phase: 'BUILD', updated_at: '2026-08-21T12:01:00.000Z' };
+  const result = transitionProject(projectDirectory, next, state.updated_at);
+  assert.equal(result.ok, true);
+  assert.equal(result.learning.code, 'LEARNING_CAPTURE_FAILED');
+  assert.deepEqual(validateProject(projectDirectory).state, next);
+  assert.equal(fs.readFileSync(log, 'utf8'), 'broken');
+});
+
 test('rejects illegal, stale, and terminal transitions without mutating state', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), '10x-squad-rejected-transition-'));
   const { projectDirectory, state } = makeProject(root, 'rejected-project', { phase: 'INTAKE' });

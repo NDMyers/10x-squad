@@ -9,6 +9,7 @@ const { generateRegistry, transitionProject } = require('./project-state');
 const { inspectProjectBoard, syncProjectDashboard } = require('./workflow-board');
 const { loadModelTierConfig, resolvePersonaProfile } = require('./model-resolver');
 const { recordCost: writeCostRecord } = require('./cost-recorder');
+const { dispatchLessons } = require('./learning/match');
 const {
   BUILD_PACKET_FILE,
   REVIEW_PACKET_FILE,
@@ -325,6 +326,10 @@ function advancePhase({
     registryUpdated = true;
   }
 
+  const nextLessons = dispatchLessons(nextPersonas, {
+    spec: spec || currentState.title,
+    build: ['REVIEW', 'TEST'].includes(targetPhase) ? build : undefined,
+  });
   let packet = null;
   if (repoRoot) {
     if (transition.previous_phase === 'PLAN' && transition.state.phase === 'BUILD') {
@@ -332,6 +337,7 @@ function advancePhase({
         const compiled = compileBuildPacket({
           projectDirectory: resolvedProjectDir,
           repoRoot,
+          nextLessons,
           specPath: path.join(resolvedProjectDir, nextArtifacts.spec || 'spec.md'),
         });
         if (compiled.ok) {
@@ -364,6 +370,8 @@ function advancePhase({
           repoRoot,
           base,
           mode: packetMode,
+          sharedReview: packetMode === 'sentinel',
+          nextLessons,
           specPath: path.join(resolvedProjectDir, nextArtifacts.spec || 'spec.md'),
           buildPath: path.join(resolvedProjectDir, nextArtifacts.build || 'build.md'),
         });
@@ -428,6 +436,8 @@ function advancePhase({
     review_validation: reviewValidation,
     next_personas: nextPersonas,
     next_dispatches: nextDispatches,
+    learning: transition.learning,
+    next_lessons: nextLessons,
     packet,
     sharpness: boardSummary,
     ui: uiSync,

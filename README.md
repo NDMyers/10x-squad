@@ -31,6 +31,9 @@ Commands:
   validate-review
   verify-build
   partition-plan
+  build-packet
+  review-packet
+  learn
   advance-phase
   validate-project
   transition-project
@@ -305,6 +308,31 @@ counted as elapsed wall time, not the sum of overlapping agent durations. Invali
 reported rather than silently discarded. Model profiles are shown as `unresolved` unless a harness
 and valid routing configuration are supplied; Vivaldi's configured model is labeled as an advisory,
 not the observed parent model.
+
+## Learning from rework
+
+Every harness installs the same Node.js learning runtime. Project transitions record rework,
+disputes and delivery in the project's private `learning.json`. **Delivery is not acceptance.**
+Explicit feedback distinguishes a correction from a scope change. Neither an event nor an imported
+lesson changes the next dispatch.
+
+Learning is manual by default. With a [one-time replay allowance](docs/learning.md#authorize-automatic-learning),
+Vivaldi submits synthetic cases alongside each candidate. The runtime can then evaluate and
+activate proven advisory checks without prompting you. The allowance counts **CLI jobs, not
+credits**, across workspaces. Governing prompts, runtime changes and model routing still need
+human review. At most three relevant actions per persona enter dispatches and build/review
+packets, never the incident or transcript.
+
+```
+node .10x-squad/runtime/control.js learn --help
+node .10x-squad/runtime/control.js learn policy
+node .10x-squad/runtime/control.js learn report --projects-root 10x-squad-artifacts/projects
+node .10x-squad/runtime/control.js learn list
+```
+
+[Learning guide](docs/learning.md): privacy boundaries, recorded and opt-in live evaluations,
+promotion, retirement and portable bundles. The [display-scaling example](evals/learning/display-scaling/)
+is a candidate, not a pre-approved rule.
 
 ## Builder checkpoints and context recovery
 

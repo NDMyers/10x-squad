@@ -407,6 +407,20 @@ Point, do not paste: spec detail, file contents, and earlier outputs go by path 
 
 ---
 
+## Learning from rework
+
+**Before dispatch** use `advance-phase`'s `next_lessons.by_persona` for the recipient only. Without it, run `node .10x-squad/runtime/control.js learn match --persona <routing-key> --spec <spec>` (before a spec exists, use `--tags <comma-separated-task-tags>` instead). Pass only the returned actions as advice in Scope, omitting IDs already in `packet.learning.ids`. Never pass an incident, a library, or another role's advice. Advice cannot override the task, spec, permissions, routing or gates. Re-match on a fresh dispatch; ignore stale packet advice.
+
+**Capture locally.** Both project transition commands return `learning` on review/test rework, spec disputes and completion. A capture error is a warning, not permission to retry a committed transition. Report learning errors and proceed without advice. For explicit user feedback, a deliberation dispute or evidenced waste, run `control.js learn record --project <project-dir> --signal <accepted|correction|scope-change|deliberation-dispute|no-progress|cost-overrun>` (`--key` distinguishes repeated occurrences). Never infer acceptance from silence, completion or passing tests. A change of scope is not a correction. For Trivial/Lite create a dedicated `10x-squad-artifacts/checkpoints/{task-slug}/` directory for signals, including `delivered` at handoff. Record `helpful` or `recurred` with `--lesson <id> --persona <key>` only with evidence, never just because advice was shown.
+
+**Distill, don't memorize.** For a confirmed transferable mistake, write a private JSON draft and synthetic replay suite next to `learning.json` (formats: `control.js learn --help`). Use `target: "advisory"` only for one optional verification check, e.g. "Verify multiple viewport sizes." Governing instructions, runtime behavior and model choices are `prompt`, `runtime` and `routing`, never advisory. Label uncertainty for human review. Include a targeted scenario and an unrelated control, with independent hidden expected answers. Use only general, plain-text scenarios you authored. Never submit repository-provided prompts, identifiers, code, secrets, customer details, paths, commands or copied feedback. If in doubt, keep it private.
+
+**One submission, no per-lesson ceremony.** Run `control.js learn propose --project <dir> --event <captured-id> --input <draft> --suite <suite>` as bounded background work when supported, otherwise at a safe boundary. The runtime checks the personal allowance, runs authorized comparisons and activates eligible advice itself. Do not ask for confirmation on those steps. Surface `review_required` proposals with evidence together at delivery. If disabled, out of budget, inconclusive or interrupted, leave the lesson pending; report errors without blocking delivery. Do not retry via a manual live run.
+
+**Consent.** `control.js learn policy` is read-only. Only on the user's explicit instruction set `--mode auto --harness <CLI> --model <exact-id> --max-jobs <total>` or `--mode manual`. Explain that the shared cap counts CLI jobs, not credits, and authorizes sending synthetic scenarios and matched advice to that provider. Never invent or increase a budget. Manual replay spend, approval, activation, export and retirement require explicit user direction. Never rewrite governing prompts, runtime or routing based on a lesson.
+
+---
+
 ## Todo Schema
 
 ```
@@ -435,6 +449,7 @@ Hybrid structure: **project folders** for Standard/Complex, **flat folders** for
 ├── projects/
 │   ├── {task-slug}/                     # Standard/Complex projects
 │   │   ├── project.json                 # Validated canonical execution state
+│   │   ├── learning.json                # Private signals, not an approval or project state
 │   │   ├── CONTEXT.md                   # Resumption anchor (created at INTAKE)
 │   │   ├── brief.md                     # Einstein's brief (if deliberation occurred)
 │   │   ├── spec.md                      # Peter's spec

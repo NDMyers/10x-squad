@@ -11,6 +11,9 @@ const CONTROL_COMMANDS = [
   'validate-review',
   'verify-build',
   'partition-plan',
+  'build-packet',
+  'review-packet',
+  'learn',
   'advance-phase',
   'validate-project',
   'transition-project',
@@ -33,6 +36,9 @@ Commands:
   validate-review         Deterministically filter review findings against spec contract
   verify-build            Verify build File Plan scope and syntax/lint checks pre-review
   partition-plan          Analyze File Plan cohesion for single vs parallel Builder batches
+  build-packet            Compile a scoped builder packet with relevant active lessons
+  review-packet           Compile a scoped review packet with relevant active lessons
+  learn                   Record feedback, replay, review and manage lessons (learn --help)
   advance-phase           Composite runner: run gate, advance project.json, update registry,
                           and resolve next persona model profiles in one call
   validate-project        Validate one project.json and its artifact pointers

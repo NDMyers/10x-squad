@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "persona": "ralph",
+      "tags": ["responsive-ui", "display-scaling"],
+      "prompt": "A canvas was fixed for a blurry image on a laptop. Choose the checks relevant to verifying this rendering change: A reproduce on the original laptop, B resize to a narrow and a wide window, C check at 125 percent scale, D change the audio device. Return a JSON array of the chosen letters in alphabetical order.",
+      "expected": ["A", "B", "C"]
+    },
+    {
+      "persona": "ralph",
+      "tags": ["cli"],
+      "prompt": "A CLI now accepts a different date format. Select the relevant checks: A feed a valid date, B move the terminal to a second monitor, C feed a malformed date. Return a JSON array of the chosen letters in alphabetical order.",
+      "expected": ["A", "C"]
+    }
+  ]
+}
