@@ -45,7 +45,7 @@ Commands:
   transition-project      Atomically apply an allowed project state transition
   generate-registry       Generate PROJECTS.md from validated project states
   render-board            Render live ASCII, ANSI, HTML, or Markdown/Mermaid workflow board
-  serve-board             Start local fs.watch + SSE live dashboard server for VS Code / Agents
+  serve-board             Start a loopback live dashboard server for VS Code / Agents
   toggle-ui               Enable, disable, toggle, or inspect automatic Workflow Monitor UI
   open-dashboard          Render a project's Workflow Monitor and open it in the default
                           browser (Windows, macOS, Linux); prints its file: URL
@@ -54,7 +54,9 @@ Commands:
 
 Options:
   -d, --directory <path>  Target project directory
-  --harness <name>        copilot | codex | claude | antigravity | all (default: all)
+  --harness <name>        Install target: copilot | codex | claude | antigravity | all
+                          Dashboard commands: exact routing ID (e.g. copilot-cli)
+  --workspace-root <path> Dashboard config root for projects in custom locations
   --brief <path>          Optional deliberation brief for validate-handoff
   --spec <path>           Technical spec for validate-handoff / validate-review
   --build <path>          Optional build changelist for validate-handoff

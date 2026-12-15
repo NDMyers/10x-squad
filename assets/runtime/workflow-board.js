@@ -9,7 +9,9 @@ const { pathToFileURL } = require('node:url');
 const { extractIds, extractSection, validateHandoff } = require('./handoff-validator');
 const { validateReview } = require('./review-validator');
 const { partitionFilePlan, verifyBuild } = require('./build-verifier');
-const { loadModelTierConfig, resolvePersonaProfile } = require('./model-resolver');
+const {
+  atomicBoardWrite, personas, resolveBoardProfiles, saveBoardContext, selectContext,
+} = require('./board-routing');
 const { renderHtmlDashboard } = require('./dashboard-html');
 const { hasSensitiveSurface } = require('./context-packet');
 
@@ -322,81 +324,6 @@ function phaseStatus(currentPhase, projectStatus, cardPhases) {
   return { state: 'queued', pct: 0, badge: '· queued' };
 }
 
-function resolvePersonaProfiles({ workspaceRoot, harness, tier }) {
-  const effectiveTier = tier || 'standard_ambiguous';
-  const personas = ['einstein', 'peter', 'linus', 'cobalt', 'sentinel', 'ralph'];
-  const unresolved = () => ({
-    model: 'unresolved',
-    reasoning_effort: 'unresolved',
-    context_tier: 'unresolved',
-    tier: effectiveTier,
-    ...(harness ? { harness } : {}),
-  });
-  const profiles = Object.fromEntries(['vivaldi', ...personas].map((persona) => [persona, unresolved()]));
-  if (!harness) {
-    profiles.routing_error = {
-      code: 'HARNESS_REQUIRED',
-      message: 'Provide the active --harness to resolve model profiles.',
-    };
-    return profiles;
-  }
-
-  const loader = loadModelTierConfig({ workspaceRoot, harness });
-  if (!loader.ok) {
-    profiles.routing_error = { code: loader.code, message: loader.message };
-    return profiles;
-  }
-
-  const errors = [];
-  for (const persona of personas) {
-    const res = resolvePersonaProfile({ config: loader.config, workspaceRoot, harness, tier: effectiveTier, persona });
-    if (!res.ok) {
-      errors.push({ persona, code: res.code, errors: res.errors });
-      continue;
-    }
-    profiles[persona] = {
-      model: res.profile.model,
-      reasoning_effort: res.profile.reasoning_effort,
-      context_tier: res.profile.context_tier,
-      tier: effectiveTier,
-      harness,
-    };
-  }
-
-  const config = loader.config;
-  if (
-    errors.length === 0
-    && typeof config.resolveAdvisory === 'function'
-    && typeof config.configPaths === 'function'
-    && typeof config.readConfigFile === 'function'
-  ) {
-    const paths = config.configPaths({ workspaceRoot: workspaceRoot || process.cwd() });
-    const workspace = paths.workspace ? config.readConfigFile(paths.workspace) : { status: 'missing' };
-    const global = config.readConfigFile(paths.global);
-    const advisory = config.resolveAdvisory({
-      workspaceConfig: workspace.status === 'ok' ? workspace.config : null,
-      globalConfig: global.status === 'ok' ? global.config : null,
-      harness,
-      tier: effectiveTier,
-    });
-    if (advisory.ok && advisory.advisory) {
-      profiles.vivaldi = {
-        model: advisory.model,
-        reasoning_effort: advisory.reasoning_effort,
-        context_tier: 'auto',
-        tier: effectiveTier,
-        harness,
-        advisory: true,
-      };
-    }
-  }
-
-  if (errors.length > 0) {
-    profiles.routing_error = { code: 'MODEL_ROUTING_RESOLUTION_FAILED', errors };
-  }
-  return profiles;
-}
-
 function buildSessionLog(stats, state, sharpness, profiles, counts, partition, timing) {
   const events = [];
   const fmtTime = (iso) => (iso ? iso.slice(11, 19) : state.updated_at.slice(11, 19));
@@ -499,6 +426,7 @@ function buildSessionLog(stats, state, sharpness, profiles, counts, partition, t
 }
 
 function inspectProjectBoard(projectDirectory, options = {}) {
+  projectDirectory = path.resolve(projectDirectory);
   const statePath = path.join(projectDirectory, 'project.json');
   if (!fs.existsSync(statePath)) {
     throw new Error(`Missing project.json in ${projectDirectory}`);
@@ -523,11 +451,7 @@ function inspectProjectBoard(projectDirectory, options = {}) {
     repoRoot: options.repoRoot,
   });
 
-  const profiles = resolvePersonaProfiles({
-    workspaceRoot: options.workspaceRoot,
-    harness: options.harness,
-    tier: state.tier,
-  });
+  const profiles = resolveBoardProfiles(projectDirectory, state.tier, options);
 
   const headerBytes = [brief, spec]
     .filter(Boolean)
@@ -1041,8 +965,34 @@ function padRight(text, width) {
   return str.length >= width ? str.slice(0, width) : `${str}${' '.repeat(width - str.length)}`;
 }
 
+function routingLines(profiles, safeText) {
+  const label = (name) => name[0].toUpperCase() + name.slice(1);
+  const lines = [`Model routing: ${profiles.routing.summary}`];
+  if (profiles.routing_error) lines.push(profiles.routing_error.message);
+  if (!profiles.routing_error) {
+    for (const persona of personas) {
+      const { model, reasoning_effort, context_tier } = profiles[persona];
+      lines.push(`${label(persona)}: ${safeText(model)} · reasoning: ${reasoning_effort} · context: ${context_tier}`);
+    }
+  }
+  const advisory = profiles.vivaldi;
+  lines.push(advisory.advisory
+    ? `Vivaldi parent advisory (not the active model): ${safeText(advisory.model)} · reasoning: ${advisory.reasoning_effort}`
+    : `Vivaldi parent advisory: ${profiles.routing_error ? 'unavailable' : 'not configured'}`);
+  return lines;
+}
+
+function terminalText(value) {
+  return value.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ');
+}
+
+function markdownText(value) {
+  return value.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')
+    .replace(/[&<>"'\\`*_{}\[\]()#|!~]/g, (char) => `&#${char.charCodeAt(0)};`);
+}
+
 function renderAsciiBoard(board) {
-  const { state, sharpness, cards, counts } = board;
+  const { state, sharpness, cards, counts, profiles } = board;
   const header = `10X SQUAD WORKFLOW BOARD · ${state.tier.toUpperCase()} · PHASE: ${state.phase} (${state.status})`;
   const lines = [
     '┌──────────────────────────────────────────────────────────────────────────────┐',
@@ -1060,7 +1010,7 @@ function renderAsciiBoard(board) {
   const [c1, c2, c3] = cards;
   lines.push(
     `│ ◇ agents: ${padRight(`${counts.completed_agents}/${counts.total_agents}`, 14)} │ ${padRight(c1.title, 15)} │ ${padRight(c2.title, 15)} │ ${padRight(c3.title, 13)} │`,
-    `│   ctx:    ${padRight(`${counts.context_kb}k`, 14)} │ ${padRight(c1.model, 15)} │ ${padRight(c2.model, 15)} │ ${padRight(c3.model, 13)} │`,
+    `│   ctx:    ${padRight(`${counts.context_kb}k`, 14)} │ ${padRight(terminalText(c1.model), 15)} │ ${padRight(terminalText(c2.model), 15)} │ ${padRight(terminalText(c3.model), 13)} │`,
     `│                          │ [${formatBar(c1.pct / 100, 5)}] ${padRight(`${c1.pct}%`, 7)} │ [${formatBar(c2.pct / 100, 5)}] ${padRight(`${c2.pct}%`, 7)} │ [${formatBar(c3.pct / 100, 5)}] ${padRight(`${c3.pct}%`, 5)} │`,
     `│ ◇ next:                  │ ${padRight(c1.detail, 15)} │ ${padRight(c2.detail, 15)} │ ${padRight(c3.detail, 13)} │`,
     `│   ${padRight(state.next_action || 'complete', 22)} │ ${padRight(c1.badge, 15)} │ ${padRight(c2.badge, 15)} │ ${padRight(c3.badge, 13)} │`,
@@ -1068,14 +1018,16 @@ function renderAsciiBoard(board) {
   );
 
   for (const entry of (board.session_log || []).slice(-4)) {
-    const logLine = `${entry.time}  ${padRight(entry.actor, 16)} ${entry.text}`;
+    const logLine = `${entry.time}  ${padRight(terminalText(entry.actor), 16)} ${entry.text}`;
     lines.push(`│ ${padRight(logLine, 76)} │`);
   }
 
   lines.push(
     '├──────────────────────────────────────────────────────────────────────────────┤',
     `│ workflow [${state.phase.toLowerCase()}]   agents [${counts.completed_agents}/${counts.total_agents}]   sharpness [${sharpness.overall.toFixed(2)} ${sharpness.label}]   updated [${state.updated_at.slice(11, 19)}] │`,
-    '└──────────────────────────────────────────────────────────────────────────────┘'
+    '└──────────────────────────────────────────────────────────────────────────────┘',
+    '',
+    ...routingLines(profiles, terminalText)
   );
 
   return `${lines.join('\n')}\n`;
@@ -1094,7 +1046,7 @@ function renderAnsiBoard(board) {
 }
 
 function renderMarkdownBoard(board) {
-  const { state, sharpness, cards } = board;
+  const { state, sharpness, cards, profiles } = board;
   const [planCard, buildCard, verifyCard] = cards;
 
   return [
@@ -1103,16 +1055,18 @@ function renderMarkdownBoard(board) {
     '| Layer | Metric / Role | Progress | Status / Sharpness |',
     '|-------|---------------|----------|--------------------|',
     `| **Contract Sharpness** | \`spec_trace\` / \`build_scope\` / \`review_gate\` | \`[${formatBar(sharpness.overall)}]\` | **${sharpness.overall.toFixed(2)} (${sharpness.label})** |`,
-    `| **1. Plan** | ${planCard.lane} · \`${planCard.model}\` (${planCard.detail}) | \`[${formatBar(planCard.pct / 100)}]\` ${planCard.pct}% | ${planCard.badge} |`,
-    `| **2. Build** | ${buildCard.lane} · \`${buildCard.model}\` (${buildCard.detail}) | \`[${formatBar(buildCard.pct / 100)}]\` ${buildCard.pct}% | ${buildCard.badge} |`,
-    `| **3. Verify** | ${verifyCard.lane} · \`${verifyCard.model}\` (${verifyCard.detail}) | \`[${formatBar(verifyCard.pct / 100)}]\` ${verifyCard.pct}% | ${verifyCard.badge} |`,
+    `| **1. Plan** | ${planCard.lane} (${planCard.detail}) | \`[${formatBar(planCard.pct / 100)}]\` ${planCard.pct}% | ${planCard.badge} |`,
+    `| **2. Build** | ${buildCard.lane} (${buildCard.detail}) | \`[${formatBar(buildCard.pct / 100)}]\` ${buildCard.pct}% | ${buildCard.badge} |`,
+    `| **3. Verify** | ${verifyCard.lane} (${verifyCard.detail}) | \`[${formatBar(verifyCard.pct / 100)}]\` ${verifyCard.pct}% | ${verifyCard.badge} |`,
+    '',
+    ...routingLines(profiles, markdownText).map((line) => `- ${line.replace(/</g, '&lt;')}`),
     '',
     '```mermaid',
     'flowchart TB',
     `  Vivaldi["Vivaldi Orchestrator\\nTier: ${state.tier} | Phase: ${state.phase}"]:::thinker`,
-    `  Plan["PLAN · ${planCard.lane} (${planCard.model})\\n${planCard.detail} (${planCard.badge})"]:::scan`,
+    `  Plan["PLAN · ${planCard.lane}\\n${planCard.detail} (${planCard.badge})"]:::scan`,
     `  Gate["CONTROL.JS · CONTRACT & SHARPNESS GATE\\nspec ${sharpness.spec_trace.toFixed(2)} · build ${sharpness.build_scope.toFixed(2)} · review ${sharpness.review_filter.toFixed(2)} (${sharpness.label})"]:::gate`,
-    `  Build["BUILD · ${buildCard.lane} (${buildCard.model})\\n${buildCard.detail} (${buildCard.badge})"]:::ship`,
+    `  Build["BUILD · ${buildCard.lane}\\n${buildCard.detail} (${buildCard.badge})"]:::ship`,
     `  Verify["VERIFY · ${verifyCard.lane}\\n${verifyCard.detail} (${verifyCard.badge})"]:::ship`,
     '  SignOff["DELIVER · Vivaldi Sign-Off\\nVerified findings only"]:::thinker',
     '  Vivaldi --> Plan --> Gate',
@@ -1155,7 +1109,7 @@ function parseBoardPort(value) {
   return port;
 }
 
-async function serveBoard({ projectDirectory, workspaceRoot, repoRoot, harness, port = 4100 }) {
+async function serveBoard({ projectDirectory, workspaceRoot, repoRoot, harness, env, homedir, port = 4100 }) {
   const listenPort = parseBoardPort(port);
   const resolvedProjectDir = path.resolve(projectDirectory);
   if (!fs.existsSync(path.join(resolvedProjectDir, 'project.json'))) {
@@ -1163,18 +1117,21 @@ async function serveBoard({ projectDirectory, workspaceRoot, repoRoot, harness, 
   }
 
   const clients = new Set();
-  const boardOptions = { workspaceRoot, repoRoot, harness, persistTelemetry: false, telemetryCache: {} };
+  const boardOptions = { workspaceRoot, repoRoot, harness, env, homedir, persistTelemetry: false, telemetryCache: {} };
   const readBoard = () => inspectProjectBoard(resolvedProjectDir, boardOptions);
+  let liveTier;
+  let liveProfiles;
+  const event = (board) => `event: board\ndata: ${JSON.stringify(board)}\n\n`;
   const broadcast = () => {
-    let payload;
+    if (clients.size === 0) return;
     try {
-      payload = JSON.stringify(readBoard());
-    } catch (error) {
-      console.error(`10x-squad board update failed: ${error.message}`);
-      return;
-    }
-    for (const res of clients) {
-      res.write(`event: board\ndata: ${payload}\n\n`);
+      const board = readBoard();
+      liveTier = board.state.tier;
+      liveProfiles = JSON.stringify(board.profiles);
+      const payload = event(board);
+      for (const res of clients) res.write(payload);
+    } catch {
+      console.error('10x-squad board update failed. Check project state and dashboard configuration.');
     }
   };
 
@@ -1184,6 +1141,11 @@ async function serveBoard({ projectDirectory, workspaceRoot, repoRoot, harness, 
     clearTimeout(debounceTimer);
     debounceTimer = setTimeout(broadcast, 25);
   });
+  const configTimer = setInterval(() => {
+    if (clients.size && JSON.stringify(resolveBoardProfiles(resolvedProjectDir, liveTier, boardOptions)) !== liveProfiles) {
+      broadcast();
+    }
+  }, 750);
 
   let allowedHosts;
   const server = http.createServer({ requireHostHeader: false }, (req, res) => {
@@ -1196,12 +1158,17 @@ async function serveBoard({ projectDirectory, workspaceRoot, repoRoot, harness, 
     const pathname = req.url.split('?', 1)[0];
     try {
       if (pathname === '/api/events') {
+        const board = readBoard();
+        if (!clients.size) {
+          liveTier = board.state.tier;
+          liveProfiles = JSON.stringify(board.profiles);
+        }
         res.writeHead(200, {
           'Content-Type': 'text/event-stream',
           'Cache-Control': 'no-cache',
           Connection: 'keep-alive',
         });
-        res.write('\n');
+        res.write(event(board));
         clients.add(res);
         req.on('close', () => clients.delete(res));
         return;
@@ -1221,15 +1188,16 @@ async function serveBoard({ projectDirectory, workspaceRoot, repoRoot, harness, 
 
       const board = readBoard();
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(renderHtmlDashboard(board));
-    } catch (error) {
+      res.end(renderHtmlDashboard(board, { live: true }));
+    } catch {
       res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ ok: false, error: error.message }));
+      res.end(JSON.stringify({ ok: false, error: 'Could not read the board. Check project state, telemetry, and dashboard configuration.' }));
     }
   });
 
   function closeWatcher() {
     clearTimeout(debounceTimer);
+    clearInterval(configTimer);
     watcher.close();
   }
   server.once('close', closeWatcher);
@@ -1321,6 +1289,67 @@ function isProcessAlive(pid) {
   }
 }
 
+const watcherPidFile = '.board-live-watcher.pid';
+const dashboardFile = 'dashboard.html';
+const stateJsFile = 'board-state.js';
+
+function watcherPid(directory) {
+  try {
+    return Number(fs.readFileSync(path.join(directory, watcherPidFile), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function fileSignature(directory, files) {
+  return JSON.stringify(files.map((file) => {
+    const stat = fs.statSync(path.join(directory, file), { throwIfNoEntry: false });
+    return [file, stat?.mtimeMs, stat?.ctimeMs, stat?.size];
+  }));
+}
+
+function watchProjectDashboard(directory, options = {}) {
+  const pidPath = path.join(directory, watcherPidFile);
+  atomicBoardWrite(pidPath, `${process.pid}\n`);
+  const statePath = path.join(directory, 'project.json');
+  let ended = false;
+  let lastInputs;
+  let lastOutputs;
+  let tier;
+  let lastProfiles;
+  const check = () => {
+    if (watcherPid(directory) !== process.pid || !fs.existsSync(statePath)) return stop();
+    try {
+      const inputs = fileSignature(directory, fs.readdirSync(directory).filter((file) =>
+        !file.startsWith('.') && /\.(?:md|json)$/.test(file) && file !== 'telemetry.json').sort());
+      const outputs = fileSignature(directory, [dashboardFile, stateJsFile]);
+      if (inputs !== lastInputs) tier = JSON.parse(fs.readFileSync(statePath, 'utf8')).tier;
+      const profiles = JSON.stringify(resolveBoardProfiles(directory, tier, options));
+      if (inputs === lastInputs && profiles === lastProfiles && outputs === lastOutputs) return;
+      const sync = syncProjectDashboard(directory, { ...options, spawnWatcher: false });
+      if (!sync.dashboard_path) return;
+      lastInputs = inputs;
+      lastProfiles = profiles;
+      lastOutputs = fileSignature(directory, [dashboardFile, stateJsFile]);
+      if (!ended) {
+        const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+        if (state.phase === 'DELIVER' || state.status === 'complete') {
+          ended = true;
+          setTimeout(stop, 1500).unref();
+        }
+      }
+    } catch {}
+  };
+  const timer = setInterval(check, 750);
+  const expiry = setTimeout(stop, 20 * 60 * 1000);
+  function stop() {
+    clearInterval(timer);
+    clearTimeout(expiry);
+    if (watcherPid(directory) === process.pid) fs.rmSync(pidPath, { force: true });
+  }
+  check();
+}
+
 function ensureProjectWatcher(resolvedProjectDir, options = {}) {
   if (
     options.spawnWatcher === false ||
@@ -1329,87 +1358,38 @@ function ensureProjectWatcher(resolvedProjectDir, options = {}) {
   ) {
     return;
   }
-  const pidPath = path.join(resolvedProjectDir, '.board-watcher.pid');
-  if (fs.existsSync(pidPath)) {
-    try {
-      const existingPid = Number(fs.readFileSync(pidPath, 'utf8').trim());
-      if (isProcessAlive(existingPid)) {
-        return;
-      }
-    } catch {}
-  }
-
-  const watcherScript = `
-    const fs = require('node:fs');
-    const path = require('node:path');
-    const wb = require(${JSON.stringify(__filename)});
-    const dir = ${JSON.stringify(resolvedProjectDir)};
-    const opts = ${JSON.stringify({
-      workspaceRoot: options.workspaceRoot || null,
-      repoRoot: options.repoRoot || null,
-      harness: options.harness || null,
-      spawnWatcher: false,
-    })};
-    const pidPath = path.join(dir, '.board-watcher.pid');
-    try { fs.writeFileSync(pidPath, String(process.pid)); } catch {}
-    const cleanup = () => { try { fs.unlinkSync(pidPath); } catch {} process.exit(0); };
-    setTimeout(cleanup, 20 * 60 * 1000).unref();
-    let lastSig = '';
-    const check = () => {
-      if (!fs.existsSync(path.join(dir, 'project.json'))) return cleanup();
-      try {
-        const files = fs.readdirSync(dir).filter(f => (f.endsWith('.md') || f.endsWith('.json')) && !f.startsWith('.') && f !== 'telemetry.json');
-        const sig = files.sort().map(f => {
-          try { const st = fs.statSync(path.join(dir, f)); return f + ':' + st.mtimeMs + ':' + st.size; } catch { return f; }
-        }).join('|');
-        if (sig && sig !== lastSig) {
-          lastSig = sig;
-          wb.syncProjectDashboard(dir, opts);
-          const state = JSON.parse(fs.readFileSync(path.join(dir, 'project.json'), 'utf8'));
-          if (state.phase === 'DELIVER' || state.status === 'complete') {
-            setTimeout(cleanup, 1500);
-          }
-        }
-      } catch {}
-    };
-    check();
-    const timer = setInterval(check, 750);
-    try {
-      fs.watch(dir, (ev, fname) => {
-        if (!fname || fname === 'dashboard.html' || fname === 'board-state.js' || fname === 'telemetry.json' || fname.startsWith('.')) return;
-        check();
-      });
-    } catch {}
-  `;
+  if (isProcessAlive(watcherPid(resolvedProjectDir))) return;
+  const watcherScript = 'require(process.argv[1]).watchProjectDashboard(process.argv[2], JSON.parse(process.argv[3]))';
+  const watcherOptions = JSON.stringify({
+    repoRoot: options.repoRoot ? path.resolve(options.repoRoot) : undefined,
+    force: options.force,
+    homedir: options.homedir,
+  });
 
   try {
-    const child = spawn(process.execPath, ['-e', watcherScript], {
+    const child = spawn(process.execPath, ['-e', watcherScript, __filename, resolvedProjectDir, watcherOptions], {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
+      env: { ...process.env, ...options.env },
     });
+    child.on('error', () => {});
     child.unref();
   } catch {}
 }
 
 function syncProjectDashboard(projectDirectory, options = {}) {
+  const resolvedProjectDir = path.resolve(projectDirectory);
+  const hasState = fs.existsSync(path.join(resolvedProjectDir, 'project.json'));
+  const context = hasState && (options.harness !== undefined || options.workspaceRoot !== undefined
+    || options.initialHarness !== undefined)
+    ? saveBoardContext(resolvedProjectDir, options) : selectContext(resolvedProjectDir, options);
   const ui = getUiConfig({
-    workspaceRoot: options.workspaceRoot,
+    workspaceRoot: context.workspaceRoot,
     env: options.env,
     homedir: options.homedir,
   });
-  // `force` renders on explicit request (open-dashboard) even with auto UI off.
-  if (!ui.enabled && !options.force) {
-    return {
-      enabled: false,
-      auto_open: false,
-      scope: ui.scope,
-      dashboard_path: null,
-    };
-  }
-  const resolvedProjectDir = path.resolve(projectDirectory);
-  const statePath = path.join(resolvedProjectDir, 'project.json');
-  if (!fs.existsSync(statePath)) {
+  if (!hasState || (!ui.enabled && !options.force)) {
     return {
       enabled: ui.enabled,
       auto_open: ui.auto_open,
@@ -1417,21 +1397,22 @@ function syncProjectDashboard(projectDirectory, options = {}) {
       dashboard_path: null,
     };
   }
-  const board = options.board ?? inspectProjectBoard(resolvedProjectDir, {
-    workspaceRoot: options.workspaceRoot,
-    repoRoot: options.repoRoot,
-    harness: options.harness,
-  });
-  const dashboardPath = path.join(resolvedProjectDir, 'dashboard.html');
-  const stateJsPath = path.join(resolvedProjectDir, 'board-state.js');
-  const html = renderHtmlDashboard(board);
-  fs.writeFileSync(dashboardPath, html);
-  fs.writeFileSync(
-    stateJsPath,
-    `window.__10X_BOARD_UPDATE && window.__10X_BOARD_UPDATE(JSON.parse(${JSON.stringify(JSON.stringify(board))}));\n`
-  );
-  if (board.state && board.state.status === 'active' && board.state.phase !== 'DELIVER') {
-    ensureProjectWatcher(resolvedProjectDir, options);
+  const boardOptions = context.error ? options : { ...options, workspaceRoot: undefined, harness: undefined };
+  const dashboardPath = path.join(resolvedProjectDir, dashboardFile);
+  const stateJsPath = path.join(resolvedProjectDir, stateJsFile);
+  let board = options.board;
+  const profilesMatch = () => board && JSON.stringify(board.profiles) ===
+    JSON.stringify(resolveBoardProfiles(resolvedProjectDir, board.state.tier, boardOptions));
+  // Another local writer can select a harness while these two files are being published.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (!profilesMatch()) board = inspectProjectBoard(resolvedProjectDir, boardOptions);
+    atomicBoardWrite(dashboardPath, renderHtmlDashboard(board, { live: true }));
+    const data = JSON.stringify(JSON.stringify(board)).replace(/</g, '\\u003c');
+    atomicBoardWrite(stateJsPath, `window.__10X_BOARD_UPDATE && window.__10X_BOARD_UPDATE(JSON.parse(${data}));\n`);
+    if (profilesMatch()) break;
+  }
+  if (board.state.status === 'active' && board.state.phase !== 'DELIVER') {
+    ensureProjectWatcher(resolvedProjectDir, { ...options, force: options.force && !ui.enabled });
   }
   return {
     enabled: ui.enabled,
@@ -1537,6 +1518,10 @@ function browserOpener(url, platform = process.platform) {
 // never older than project.json. Never throws for a missing opener: the URL is
 // always returned so the agent can hand it to the user instead.
 function openDashboard(projectDirectory, options = {}) {
+  const context = selectContext(path.resolve(projectDirectory), options);
+  if (['INVALID_HARNESS', 'INVALID_WORKSPACE_ROOT'].includes(context.error?.code)) {
+    return { ok: false, opened: false, url: null, reason: context.error.code, message: context.error.message };
+  }
   const sync = syncProjectDashboard(projectDirectory, { ...options, force: true });
   const dashboardPath = sync.dashboard_path;
   if (!dashboardPath) {
@@ -1575,4 +1560,5 @@ module.exports = {
   syncProjectDashboard,
   toggleUi,
   uiConfigPaths,
+  watchProjectDashboard,
 };

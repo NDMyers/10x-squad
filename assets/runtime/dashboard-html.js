@@ -1,6 +1,8 @@
 'use strict';
 
-function renderHtmlDashboard(initialBoard) {
+const { personas } = require('./board-routing');
+
+function renderHtmlDashboard(initialBoard, { live = false } = {}) {
   const safeJson = JSON.stringify(initialBoard).replace(/</g, '\\u003c');
   return `<!DOCTYPE html>
 <html lang="en">
@@ -50,6 +52,43 @@ function renderHtmlDashboard(initialBoard) {
     border-radius: 8px;
     overflow: hidden;
     transform-origin: top center;
+  }
+  .routing-panel {
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--border);
+  }
+  .routing-panel summary {
+    color: var(--text-secondary);
+    cursor: pointer;
+    overflow-wrap: anywhere;
+  }
+  .routing-panel summary strong { color: var(--text-main); }
+  .routing-diagnostic {
+    color: #e3b341;
+    margin-top: 4px;
+    overflow-wrap: anywhere;
+  }
+  .routing-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(175px, 100%), 1fr));
+    gap: 5px;
+    margin-top: 8px;
+  }
+  .routing-profile {
+    background: var(--bg-card);
+    border-radius: 4px;
+    padding: 5px 8px;
+    overflow-wrap: anywhere;
+  }
+  .routing-profile span { display: block; }
+  .routing-settings {
+    color: var(--text-secondary);
+    white-space: pre-line;
+  }
+  .routing-advisory {
+    color: var(--text-secondary);
+    margin-top: 6px;
+    overflow-wrap: anywhere;
   }
 
   /* Header Bar */
@@ -790,7 +829,7 @@ function renderHtmlDashboard(initialBoard) {
         <span class="project-sub" id="top-banner">Workflow Monitor</span>
       </div>
       <div class="hud-actions">
-        <span class="sync-indicator"><span class="status-dot dot-done"></span><span id="conn-label">Live</span></span>
+        <span class="sync-indicator"><span class="status-dot${live ? ' dot-done' : ''}"></span><span id="conn-label">${live ? 'Live' : 'Snapshot'}</span></span>
         <button class="btn" id="expand-btn" onclick="toggleAllGroups()">Collapse Agents</button>
         <button class="btn" id="sim-btn" onclick="triggerSimulation()">Simulate Run</button>
       </div>
@@ -824,6 +863,21 @@ function renderHtmlDashboard(initialBoard) {
       </div>
     </div>
 
+    <section class="routing-panel" aria-label="Model routing">
+      <details>
+        <summary><strong>Model routing</strong> · <span id="routing-source"></span></summary>
+        <div class="routing-grid" id="routing-profiles">
+          ${personas.map((persona) => `<div class="routing-profile">
+            <strong>${persona[0].toUpperCase() + persona.slice(1)}</strong>
+            <span class="mono c-blue" id="routing-${persona}-model"></span>
+            <span class="routing-settings" id="routing-${persona}-settings"></span>
+          </div>`).join('')}
+        </div>
+        <p class="routing-advisory" id="routing-advisory"></p>
+      </details>
+      <p class="routing-diagnostic" id="routing-diagnostic" role="status" hidden></p>
+    </section>
+
     <div class="main-grid">
       <div class="left-rail" id="left-rail">
         <div>
@@ -833,9 +887,9 @@ function renderHtmlDashboard(initialBoard) {
           </div>
 
           <div class="vivaldi-profile-box">
-            <div class="vivaldi-profile-row"><span class="c-muted">Model</span><span class="mono c-blue" id="viv-model">claude-opus-5.5</span></div>
-            <div class="vivaldi-profile-row"><span class="c-muted">Reasoning</span><span class="mono" id="viv-effort">high</span></div>
-            <div class="vivaldi-profile-row"><span class="c-muted">Tier</span><span class="mono" id="viv-tier">standard_ambiguous</span></div>
+            <div class="vivaldi-profile-row"><span class="c-muted">Parent advisory</span><span class="mono c-blue" id="viv-model">—</span></div>
+            <div class="vivaldi-profile-row"><span class="c-muted">Reasoning</span><span class="mono" id="viv-effort">—</span></div>
+            <div class="vivaldi-profile-row"><span class="c-muted">Tier</span><span class="mono" id="viv-tier">—</span></div>
           </div>
 
           <div class="rail-step" id="step-script">1. Compile Contract</div>
@@ -879,9 +933,9 @@ function renderHtmlDashboard(initialBoard) {
             </div>
             <div class="node-sub">Einstein (Brief D# Decisions) &rarr; Peter (Spec AC# Criteria + K# Constraints)</div>
             <div class="node-meta">
-              <span class="tag mono c-blue" id="top-model-text">claude-opus-5.5</span>
-              <span class="tag mono" id="top-effort-text">reasoning: high</span>
-              <span class="tag mono" id="top-tier-flag">tier: standard_ambiguous</span>
+              <span class="tag mono c-blue" id="top-model-text">—</span>
+              <span class="tag mono" id="top-effort-text">reasoning: —</span>
+              <span class="tag mono" id="top-tier-flag">tier: —</span>
             </div>
           </div>
         </div>
@@ -1306,15 +1360,25 @@ function renderHtmlDashboard(initialBoard) {
     document.getElementById('stat-agents').textContent = counts.completed_agents + '/' + counts.total_agents;
     document.getElementById('stat-ctx').textContent = counts.context_kb + 'k / 1.5k';
 
-    const vivaldiProf = profiles.vivaldi || profiles.einstein || profiles.peter;
-    if (vivaldiProf) {
-      const vm = document.getElementById('viv-model');
-      if (vm) vm.textContent = vivaldiProf.model + (vivaldiProf.advisory ? ' (advisory)' : '');
-      const ve = document.getElementById('viv-effort');
-      if (ve) ve.textContent = vivaldiProf.reasoning_effort;
-      const vt = document.getElementById('viv-tier');
-      if (vt) vt.textContent = vivaldiProf.tier || state.tier;
+    const routingError = profiles.routing_error;
+    document.getElementById('routing-source').textContent = profiles.routing.summary;
+    const diagnostic = document.getElementById('routing-diagnostic');
+    diagnostic.textContent = routingError ? routingError.message : '';
+    diagnostic.hidden = !routingError;
+    document.getElementById('routing-profiles').style.display = routingError ? 'none' : '';
+    for (const persona of ${JSON.stringify(personas)}) {
+      const profile = profiles[persona];
+      document.getElementById('routing-' + persona + '-model').textContent = profile.model;
+      document.getElementById('routing-' + persona + '-settings').textContent =
+        'Reasoning: ' + profile.reasoning_effort + '\\nContext: ' + profile.context_tier;
     }
+    const advisory = profiles.vivaldi;
+    const advisoryModel = advisory.advisory ? advisory.model : routingError ? 'Unavailable' : 'Not configured';
+    document.getElementById('viv-model').textContent = advisoryModel;
+    document.getElementById('viv-effort').textContent = advisory.advisory ? advisory.reasoning_effort : '—';
+    document.getElementById('viv-tier').textContent = state.tier;
+    document.getElementById('routing-advisory').textContent = 'Vivaldi parent advisory (not the active model): ' + advisoryModel +
+      (advisory.advisory ? ' · Reasoning: ' + advisory.reasoning_effort : '');
 
     const topModelEl = document.getElementById('top-model-text');
     if (topModelEl) topModelEl.textContent = profiles.peter.model;
@@ -1853,7 +1917,7 @@ function renderHtmlDashboard(initialBoard) {
     requestAnimationFrame(syncSvgGeometry);
   }
   window.__10X_BOARD_UPDATE = function (nextBoard) {
-    if (!nextBoard || !nextBoard.state) return;
+    if (!nextBoard || !nextBoard.state || !nextBoard.profiles?.routing) return;
     const nextHash = JSON.stringify(nextBoard);
     if (nextHash === lastLiveHash) return;
     lastLiveHash = nextHash;
@@ -1889,14 +1953,14 @@ function renderHtmlDashboard(initialBoard) {
   }
   requestAnimationFrame(stepComets);
 
-  if (typeof EventSource !== 'undefined' && window.location && window.location.protocol.startsWith('http')) {
+  if (${live} && typeof EventSource !== 'undefined' && window.location && window.location.protocol.startsWith('http')) {
     const es = new EventSource('/api/events');
     es.addEventListener('board', (ev) => {
       try {
         window.__10X_BOARD_UPDATE(JSON.parse(ev.data));
       } catch (e) {}
     });
-  } else {
+  } else if (${live} && window.location?.protocol === 'file:') {
     setInterval(() => {
       if (simActive) return;
       const s = document.createElement('script');

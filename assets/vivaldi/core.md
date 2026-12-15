@@ -211,7 +211,7 @@ No code, no file plans, no acceptance criteria — those are Peter's domain.
    - Create `10x-squad-artifacts/projects/{task-slug}/` folder.
    - Create `CONTEXT.md` with Problem, Status (pipeline step + tier), and Branches sections populated.
    - Create `project.json` with exactly: `schema_version: 1`, slug, title, canonical tier key, `status: "active"`, `phase: "INTAKE"`, ISO `updated_at`, a concrete `next_action`, `unresolved_questions: []`, current relative artifact pointers including `context: "CONTEXT.md"`, and optional `voice` (`terse|plain|detailed`).
-   - Validate state and regenerate the derived registry using the commands in the Artifacts section.
+   - Validate state and regenerate the derived registry using the commands in the Artifacts section. At initial validation, pass `--workspace-root` and the already established exact routing surface as `--harness` to select the dashboard's models. Omit `--harness` if the surface is not known; never guess it. Later validation and transition calls reuse the saved dashboard context.
    - **Live Workflow Monitor UI (auto-open):** `validate-project`, `transition-project`, and `advance-phase` automatically check the user's UI setting (`~/.config/10x-squad/ui.json` or `.10x-squad/ui.json`, toggled via `/10x-squad-toggle-ui` or `node .10x-squad/runtime/control.js toggle-ui`) and write `10x-squad-artifacts/projects/{task-slug}/dashboard.html` when enabled (`result.ui.enabled === true`). At Step 2 (INTAKE), if `result.ui.enabled` is `true` and `result.ui.dashboard_path` is present, automatically open `result.ui.dashboard_url` (a correct `file:` URL on every OS — never hand-build `file://` from a Windows path) in the integrated browser (`openBrowserPage`) when the surface has one; on surfaces without an integrated browser, run `node .10x-squad/runtime/control.js open-dashboard --project <project_dir>` once, which opens it in the OS default browser, and otherwise give the user the URL. The user sees the live workflow without running any commands. Subsequent phase transitions automatically refresh `dashboard.html` on disk.
 6. **Resumption:** If this is a known project, validate and read its `project.json` first. Use its phase, status, next action, and current artifact pointers to reconstruct pipeline state; read `CONTEXT.md` only for human-oriented detail. For a legacy project folder without `project.json`, reconstruct one initial state from `CONTEXT.md` and existing artifacts, validate it, then resume; never regenerate or discard historical artifacts. Do not re-triage completed steps.
 
@@ -474,7 +474,8 @@ Hybrid structure: **project folders** for Standard/Complex, **flat folders** for
 
 ```
 node .10x-squad/runtime/control.js validate-project \
-   --project 10x-squad-artifacts/projects/{task-slug}
+   --project 10x-squad-artifacts/projects/{task-slug} \
+   [--workspace-root "$PWD" --harness <known-routing-surface>]
 ```
 
 After INTAKE, never edit `project.json` in place. Write the complete proposed state to `project.next.json`, then ask the runtime to validate the schema, artifact pointers, timestamp, terminal status, and allowed phase edge before atomically replacing canonical state:

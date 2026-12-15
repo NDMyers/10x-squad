@@ -326,9 +326,11 @@ test('installed runtime chooses a usable resolver in mixed-harness upgrades', ()
     'render-board', '--project', project, '--format', 'json', '--workspace-root', workspace,
   ], workspace, home);
   assert.equal(withoutHarness.status, 0, withoutHarness.stderr);
-  const unresolvedProfiles = JSON.parse(withoutHarness.stdout).profiles;
-  assert.equal(unresolvedProfiles.peter.model, 'unresolved');
-  assert.equal(unresolvedProfiles.routing_error.code, 'HARNESS_REQUIRED');
+  const savedProfiles = JSON.parse(withoutHarness.stdout).profiles;
+  assert.equal(savedProfiles.peter.model, 'test-model');
+  assert.equal(savedProfiles.routing.harness, 'codex-cli');
+  assert.equal(savedProfiles.routing.source, 'saved');
+  assert.equal(savedProfiles.routing_error, undefined);
 
   write(oldResolver, 'module.exports = null;\n');
   const secondProject = setupProject(workspace, 'copilot-project');

@@ -28,4 +28,5 @@ The setting is persisted in `~/.config/10x-squad/ui.json` (global default) or `<
 
 3. Consume the single-line JSON output (`{"ok":true,"enabled":true|false,"auto_open":true|false,"scope":"global"|"workspace","path":"...","dashboard_path":"...","dashboard_url":"file:///..."}`):
    - If `enabled` is `true` and an active project exists (so `dashboard_path` is returned), immediately open `dashboard_url` (a correct `file:` URL on every OS) in the integrated browser (`openBrowserPage`) if the current surface has one; otherwise run `node .10x-squad/runtime/control.js open-dashboard --project <project_dir>` to open it in the OS default browser, or give the user the URL.
+   - Toggling reuses the saved dashboard harness. If the board asks for a harness, run `open-dashboard --project <project_dir> --workspace-root <workspace> --harness <exact-surface-id>` with the user's choice. Do not select by install target or profile order.
    - Report the new state (`Enabled` or `Disabled`), the config scope (`global` or `workspace`), and that Vivaldi will automatically open/skip the Workflow Monitor on squad runs.

@@ -387,11 +387,11 @@ function main(argv) {
     }
 
     if (command === 'validate-project') {
-      const options = parseNamedPaths(args, ['project'], ['workspace-root']);
+      const options = parseNamedPaths(args, ['project'], ['workspace-root', 'harness']);
       const result = validateProject(options.project);
       if (result.ok) {
         try {
-          result.ui = syncProjectDashboard(options.project, { workspaceRoot: options['workspace-root'] });
+          result.ui = syncProjectDashboard(options.project, { workspaceRoot: options['workspace-root'], harness: options.harness });
         } catch {}
       }
       console.log(JSON.stringify(result));

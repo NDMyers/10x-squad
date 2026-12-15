@@ -54,6 +54,33 @@ Re-running is idempotent, and unrelated `.github/` / `.agents/` / `.claude/` cus
 workspace are preserved — the installer only writes the files it owns. It **never** touches model
 routing config (see [Model routing](#model-routing)).
 
+### Workflow Monitor models
+
+The monitor shows the configured model, reasoning effort, and context setting for each
+persona, not the models that happened to run. Expand **Model routing** to see all six
+profiles. Vivaldi's parent advisory is a recommendation, not the parent session's model.
+
+To select a dashboard harness explicitly, use its exact surface ID (for example
+`copilot-cli` or `codex-app`, not the install target `copilot` or `codex`):
+
+```bash
+npx 10x-squad open-dashboard --project 10x-squad-artifacts/projects/my-task --harness copilot-cli
+```
+
+For a project outside `10x-squad-artifacts/projects/`, add `--workspace-root <workspace>`.
+`open-dashboard` saves the selection for that project. A successful `advance-phase --harness <id>`
+can establish an initial selection, but never replaces one already saved. Without a saved
+selection, the monitor can display a sole configured harness; with multiple harnesses it lists
+the candidates and asks you to choose. The workspace profile takes precedence over the same
+harness's global profile. `render-board` and `serve-board` accept the same flags for a
+one-off view without changing the saved selection. None of these commands changes dispatch.
+
+Keep the generated `.board-routing.json` and `.board-routing.initial.json` files local;
+do not commit them. For the standard project layout, new records use the project's current
+workspace rather than storing its absolute path. Custom roots and older records can contain
+absolute paths. After moving a workspace with such a record, reopen the dashboard with
+`--harness <id> --workspace-root <current-workspace>` to refresh it.
+
 ### What each harness installs
 
 `--harness` here selects **install targets** — which files land where. It is a different axis from

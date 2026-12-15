@@ -406,9 +406,9 @@ function advancePhase({
   let uiSync = null;
   let boardError = null;
   try {
-    const board = inspectProjectBoard(resolvedProjectDir, { workspaceRoot, repoRoot, harness });
+    const board = inspectProjectBoard(resolvedProjectDir, { workspaceRoot, repoRoot });
     boardSummary = board.sharpness;
-    uiSync = syncProjectDashboard(resolvedProjectDir, { workspaceRoot, repoRoot, harness, board });
+    uiSync = syncProjectDashboard(resolvedProjectDir, { workspaceRoot, repoRoot, board, initialHarness: harness });
   } catch (error) {
     boardError = { code: 'BOARD_UPDATE_FAILED', message: error.message };
   }
